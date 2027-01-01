@@ -109,6 +109,7 @@ pre { max-height: 180px; overflow: auto; border: 1px solid var(--line); border-r
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .drawer-head { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
 .drawer h2 { overflow-wrap: anywhere; }
+.drawer td .link { overflow-wrap: break-word; }
 .drawer .list { margin-bottom: 20px; }
 .drawer .list li { align-items: start; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 20px; }
@@ -165,9 +166,9 @@ button:disabled {
 .pie text { text-anchor: middle; fill: var(--ink); }
 .pie .middle { font-weight: 600; }
 .pie .under { fill: var(--muted); font-size: 13px; }
-.pie-row { display: flex; align-items: center; gap: 24px; flex: 1; }
+.pie-row { display: flex; align-items: center; gap: 16px; flex: 1; }
 .pie-key { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; max-width: 320px; }
-.pie-key li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 44px; gap: 10px; align-items: center; padding: 4px 0; }
+.pie-key li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 40px; gap: 8px; align-items: center; padding: 4px 0; }
 .pie-key b, .pie-key .muted { text-align: right; font-variant-numeric: tabular-nums; }
 .pie-key b, .key b, .columns-chart b { font-weight: 600; }
 .key-color { width: 12px; height: 12px; border-radius: 3px; justify-self: center; flex: none; background: var(--paint); }

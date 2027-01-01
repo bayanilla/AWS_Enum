@@ -94,7 +94,14 @@ ALLOWED: dict[str, tuple[str, tuple[str, ...]]] = {
     "resource-explorer-2": ("resource-explorer-2", ("GetIndex", "GetDefaultView", "ListResources")),
     "cloudtrail": ("cloudtrail", ("DescribeTrails", "GetTrailStatus", "GetEventSelectors")),
     "guardduty": ("guardduty", ("ListDetectors", "GetDetector")),
-    "config": ("config", ("DescribeConfigurationRecorders", "DescribeConfigurationRecorderStatus")),
+    "config": (
+        "config",
+        (
+            "DescribeConfigurationRecorders",
+            "DescribeConfigurationRecorderStatus",
+            "DescribeDeliveryChannelStatus",
+        ),
+    ),
     "securityhub": ("securityhub", ("DescribeHub",)),
     "accessanalyzer": ("access-analyzer", ("ListAnalyzers",)),
 }

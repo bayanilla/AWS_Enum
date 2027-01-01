@@ -113,7 +113,10 @@ Search under **Assets** covers every field, so you can paste an IP address, ARN 
 
 ## Reading the results
 
-- **Check Gaps first.** It lists everything the scan could not read. A check that was refused shows as *Unknown*, never as *Off*.
+- **Check Gaps first.** It lists everything the scan could not read. A check that was refused shows as *Unknown*, never as *Off*. Accounts that could not be opened count as *Unknown* too.
+- **Internet-facing has three answers:** yes, no and *Unknown*. *Unknown* means that a security group, listener or policy could not be read, so check those by hand.
+- **"Partly on" means that something is missing.** A log source that is on but fails to deliver its logs shows as *Partly on*, with the error from AWS.
+- **Inbound rules** are listed on each security group, and on everything that uses it. Select an asset to see them.
 - **Network exposure is worked out, not tested.** It compares public addresses with security group rules. It does not check network ACLs or routes, and it does not connect to anything.
 - **Untagged resources in services not listed above** are found only in regions where AWS Resource Explorer already has an index and a default view. The scan never turns Resource Explorer on, because that would create resources in your account. **Gaps** names the regions where it is missing.
 - **"Not used in 90 days" is a prompt to check,** not proof that something is safe to remove. Some roles exist for yearly or emergency use.

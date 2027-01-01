@@ -326,6 +326,8 @@ def _bucket(ctx: Context, s3, bucket: dict, region: str, account_block: dict, ac
             "versioning": (versioning or {}).get("Status") or ("off" if version_ok else "unknown"),
         },
     )
+    if not asset.public and not (status_ok and acl_ok):
+        asset.public = None
     if asset.public:
         how = " and ".join(
             filter(

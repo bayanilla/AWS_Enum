@@ -21,7 +21,7 @@ const PAGE = 200;
 const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
 let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
-let filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: false };
+let filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: "" };
 
 async function api(path, body) {
   const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -99,7 +99,7 @@ async function open(id) {
   if (scan.status === "failed") banner(`This scan failed. ${scan.message}`);
   else if (scan.status === "cancelled") banner("This scan was stopped early, so the results are incomplete.");
   else if (!setup.demo) banner("");
-  filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: false };
+  filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: "" };
   $("results").hidden = false;
   show(tab);
 }
@@ -139,7 +139,10 @@ function matches(row, search = filters.text) {
     && (!filters.region || row.region === filters.region)
     && (!search || search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => (row.haystack || JSON.stringify(row).toLowerCase()).includes(word)));
 }
-const assets = () => scan.assets.filter((a) => matches(a) && (!filters.type || a.type === filters.type) && (!filters.category || category(a) === filters.category) && (!filters.public || a.public));
+const assets = () => scan.assets.filter((a) => matches(a) && (!filters.type || a.type === filters.type) && (!filters.category || category(a) === filters.category) && (!filters.public || exposed(a) === filters.public));
+// Reachable from the internet, or open to everyone. The scan saves null when it could not tell.
+const exposed = (a) => (a.public === null ? "unknown" : a.public ? "yes" : "no");
+const FACING = { yes: "Internet-facing", unknown: "Could not tell" };
 const findings = (...categories) => scan.findings.filter((f) => categories.includes(f.category) && matches(f) && (!filters.severity || f.severity === filters.severity));
 
 function picker(key, label, values, text = (v) => v) {
@@ -163,7 +166,7 @@ function drawFilters() {
   if (scan.accounts.length > 1) parts.push(picker("account", "All accounts", scan.accounts.map((a) => a.id), accountName));
   if (tab === "Assets") {
     parts.push(picker("region", "All regions", unique(scan.assets, "region")), picker("category", "All categories", CATEGORIES), picker("type", "All types", unique(scan.assets, "type"), title));
-    parts.push(h("label", { class: "check" }, h("input", { type: "checkbox", checked: filters.public, onchange: (e) => { filters.public = e.target.checked; render(); } }), "Internet-facing only"));
+    parts.push(picker("public", "Internet-facing or not", Object.keys(FACING), (v) => FACING[v]));
   }
   if (tab === "Exposure") parts.push(picker("severity", "All severities", SEVERITIES, title));
   const file = { Assets: "assets", Exposure: "findings", Visibility: "checks", Gaps: "gaps" }[tab];
@@ -174,7 +177,7 @@ function drawFilters() {
 // --- Views ---------------------------------------------------------------------------------------
 
 function show(name, changes = {}) {
-  if (name !== tab) filters = { ...filters, text: "", region: "", type: "", category: "", severity: "", public: false };
+  if (name !== tab) filters = { ...filters, text: "", region: "", type: "", category: "", severity: "", public: "" };
   tab = name;
   Object.assign(filters, changes);
   document.querySelector(".tabs").replaceChildren(...TABS.map((t) =>
@@ -185,7 +188,7 @@ function show(name, changes = {}) {
 
 function render(keepPage = false) {
   if (!keepPage) shown = PAGE;
-  $("view").replaceChildren(...{ Overview: overview, Assets: assetTable, Exposure: exposure, Visibility: visibility, Gaps: gaps }[tab]());
+  $("view").replaceChildren(...{ Overview: overview, Assets: assetTable, Exposure: exposure, Visibility: visibility, Gaps: gaps }[tab]().filter(Boolean));
 }
 
 function table(headings, rows, more = 0) {
@@ -203,7 +206,7 @@ function assetTable() {
     h("td", {}, names[a.account] || a.account),
     h("td", { class: "fixed" }, a.region),
     h("td", {}, a.state),
-    h("td", { class: "fixed" }, a.public ? "Yes" : ""));
+    h("td", { class: "fixed" }, { yes: "Yes", unknown: "Unknown", no: "" }[exposed(a)]));
   return [h("p", { class: "muted" }, count(list.length, "asset")),
     table(["Name", "Type", "Account", "Region", "State", "Internet-facing"], list.slice(0, shown).map(cells), list.length - shown)];
 }
@@ -239,7 +242,10 @@ function findingList(list) {
 
 function exposure() {
   const list = findings("exposure", "identity");
-  return [h("p", { class: "muted" }, `${count(list.length, "finding")}. Network reach is worked out from public addresses and security groups. Network ACLs and routes are not checked.`),
+  const unsure = scan.assets.filter((a) => matches(a, "") && exposed(a) === "unknown").length;
+  return [unsure > 0 && h("p", { class: "advice" }, `The scan could not tell whether ${count(unsure, "asset")} can be reached from outside, because something was not readable. `,
+      h("button", { class: "link", onclick: () => show("Assets", { public: "unknown" }) }, "Show them")),
+    h("p", { class: "muted" }, `${count(list.length, "finding")}. Network reach is worked out from public addresses and security groups. Network ACLs and routes are not checked.`),
     ...(list.length ? findingList(list) : [h("p", { class: "muted" }, "Nothing matches. Check Gaps before you treat this as a clean result.")])];
 }
 
@@ -283,6 +289,46 @@ function gaps() {
   ];
 }
 
+function ports(rule) {
+  if (rule.protocol === "-1") return "All traffic";
+  const name = /^\d+$/.test(rule.protocol) ? `Protocol ${rule.protocol}` : rule.protocol.toUpperCase();
+  if (!["tcp", "udp"].includes(rule.protocol)) return name;
+  const from = rule.from ?? 0, to = rule.to ?? 65535;
+  if (from === 0 && to === 65535) return `${name}, all ports`;
+  return `${name} ${from === to ? from : `${from}-${to}`}`;
+}
+
+// The inbound rules of a security group, or of every group that an asset uses.
+function inboundRules(asset) {
+  const find = (id) => scan.assets.find((a) => a.type === "security group" && a.id === id);
+  const own = asset.type === "security group";
+  // An instance names the groups of its main network interface only, so add those of its other ones.
+  const users = [asset, ...scan.assets.filter((a) => a.type === "network interface" && a.details.attached_to === asset.id)];
+  const ids = own ? [asset.id] : [...new Set(users.flatMap((a) => a.details.security_groups || []))];
+  if (!ids.length) return [];
+  const label = (id, short = false) => {
+    const found = find(id);
+    return found ? h("button", { class: "link", onclick: () => details(found) }, found.name === id || short ? found.name : `${found.name} (${id})`) : id;
+  };
+  const source = (rule) => {
+    if (["0.0.0.0/0", "::/0"].includes(rule.source)) return h("strong", {}, `Anywhere (${rule.source})`);
+    if (rule.source.startsWith("pl-")) return `Prefix list ${rule.source}`;
+    if (rule.source === asset.id) return "This same group";
+    return [label(rule.source), rule.account ? ` in account ${accountName(rule.account)}` : ""];
+  };
+  const rows = [], problems = [];
+  for (const id of ids) {
+    const rules = find(id)?.details.inbound_rules;
+    if (!find(id)) problems.push(`The rules of ${id} could not be read.`);
+    else if (!rules) problems.push("This scan was made by an earlier version, which did not keep these rules. Run a new scan to see them.");
+    else if (!rules.length) problems.push(own ? "No inbound rules, so this group lets nothing in." : `${id} has no inbound rules.`);
+    for (const rule of rules || []) rows.push(h("tr", {}, h("td", { class: "fixed" }, ports(rule)), h("td", {}, source(rule)), h("td", {}, rule.description), !own && h("td", {}, label(id, true))));
+  }
+  return [h("h2", {}, own ? "Inbound rules" : "Inbound rules of its security groups"),
+    ...[...new Set(problems)].map((text) => h("p", { class: "muted" }, text)),
+    rows.length > 0 && table(["Ports", "Source", "Description", ...(own ? [] : ["Group"])], rows)].filter(Boolean);
+}
+
 function details(asset) {
   const value = (v) => (Array.isArray(v) ? v.map((x) => (typeof x === "object" ? JSON.stringify(x) : x)).join(", ") : v === true ? "yes" : v === false ? "no" : typeof v === "object" ? JSON.stringify(v) : String(v));
   const facts = (entries) => h("dl", { class: "facts" }, entries.filter(([, v]) => v !== "" && v !== undefined).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, value(v))]));
@@ -290,11 +336,13 @@ function details(asset) {
   const related = scan.findings.filter((f) => f.asset === asset.key);
   $("asset-body").replaceChildren(
     h("div", { class: "drawer-head" }, h("h2", {}, asset.name), h("button", { onclick: () => $("asset-dialog").close() }, "Close")),
-    facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", asset.public]]),
+    facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", asset.type === "security group" ? "" : exposed(asset)]]),
     ...(related.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, related.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)))))] : []),
-    h("h2", {}, "Details"), facts(Object.entries(asset.details).map(([k, v]) => [title(k), v])),
+    ...inboundRules(asset),
+    h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules").map(([k, v]) => [title(k), v])),
     h("h2", {}, "Tags"), tags.length ? facts(tags) : h("p", { class: "muted" }, "No tags."));
-  $("asset-dialog").showModal();
+  if (!$("asset-dialog").open) $("asset-dialog").showModal(); // a link inside it can lead to another asset
+  $("asset-dialog").scrollTop = 0;
 }
 
 // --- Gear menu -----------------------------------------------------------------------------------

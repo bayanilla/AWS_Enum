@@ -23,7 +23,9 @@ class Asset:
     name: str = ""
     state: str = ""
     created: str = ""
-    public: bool = False
+    public: bool | None = (
+        False  # reachable from the internet or open to everyone; None when it could not be told
+    )
     tags: dict = field(default_factory=dict)
     details: dict = field(default_factory=dict)
 
@@ -54,6 +56,7 @@ class Check:
     source: str
     status: str
     note: str = ""
+    failing: bool = False  # on, but AWS reports that the logs do not arrive
 
 
 @dataclass

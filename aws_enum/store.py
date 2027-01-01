@@ -45,5 +45,5 @@ def to_csv(rows: list[dict]) -> str:
     if rows:
         writer = csv.DictWriter(out, fieldnames=list(rows[0]))
         writer.writeheader()
-        writer.writerows({k: _cell(v) for k, v in row.items()} for row in rows)
+        writer.writerows({k: "unknown" if v is None else _cell(v) for k, v in row.items()} for row in rows)
     return out.getvalue()
