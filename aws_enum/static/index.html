@@ -190,7 +190,7 @@
       <li>Leave <b>Regions</b> empty to scan every enabled region, or list a few for a faster scan.</li>
       <li>Click <b>Start scan</b>. The bar at the top shows progress, and <b>Stop</b> ends the scan early.</li>
     </ol>
-    <p>Your role needs read access. The AWS managed SecurityAudit policy covers most of it. For the exact list, open <b>Permissions this tool needs</b> in the New scan box and click <b>Copy policy</b>.</p>
+    <p>Your role needs read access. The AWS managed SecurityAudit policy covers most of it. For the exact list, open <b>Permissions this tool needs</b> in the New scan box and click <b>Copy policy</b>. Section 4 shows how to set up a role that can only read.</p>
   </details>
 
   <details id="help-results" name="help">
@@ -203,6 +203,38 @@
       <li><b>Gaps</b> lists what the scan could not read. Check it before you rely on a clean result.</li>
     </ol>
     <p>To open an earlier scan, use the <b>Scan</b> list at the top left.</p>
+  </details>
+
+  <details id="help-readonly" name="help">
+    <summary>4. Have AWS enforce read-only access (optional)</summary>
+    <p>AWS Enum refuses to send any call that is not on its read-only list. If your sign-in can change things, you can also have AWS refuse them. You create a role that can only read, and AWS Enum uses it through your sign-in. This needs no password and no access key.</p>
+
+    <h3>Create the role</h3>
+    <ol>
+      <li>In the AWS Console, search for <b>IAM</b> and open it.</li>
+      <li>Click <b>Roles</b>, then <b>Create role</b>.</li>
+      <li>Choose <b>AWS account</b>, leave <b>This account</b> selected, and click <b>Next</b>.</li>
+      <li>Search for <b>SecurityAudit</b>, tick the policy with exactly that name, and click <b>Next</b>.</li>
+      <li>Enter <b>AWSEnumReadOnly</b> as the role name and click <b>Create role</b>.</li>
+    </ol>
+
+    <h3>Save it as a profile</h3>
+    <ol>
+      <li>Sign in first, with the <b>AWS Console</b> way in section 1.</li>
+      <li>In your second terminal, run these three commands one at a time. They print nothing when they work.
+        <div class="command"><code>aws configure set role_arn "arn:aws:iam::$(aws sts get-caller-identity --profile aws-enum --query Account --output text):role/AWSEnumReadOnly" --profile aws-enum-readonly</code><button type="button">Copy</button></div>
+        <div class="command"><code>aws configure set source_profile aws-enum --profile aws-enum-readonly</code><button type="button">Copy</button></div>
+        <div class="command"><code>aws configure set region "$(aws configure get region --profile aws-enum)" --profile aws-enum-readonly</code><button type="button">Copy</button></div></li>
+    </ol>
+
+    <h3>Use it</h3>
+    <ol>
+      <li>Click the gear, then <b>Credentials</b>. If you are connected, click <b>Use a different account</b>.</li>
+      <li>Click <b>A saved AWS profile</b>, choose <b>aws-enum-readonly</b>, and click <b>Connect</b>.</li>
+      <li>Check that <b>Signed in as</b> starts with <b>assumed-role/AWSEnumReadOnly</b>, then click <b>Continue to scan</b>.</li>
+    </ol>
+    <p>When your sign-in expires, run <code>aws login --profile aws-enum</code> again. The role keeps working. If AWS refuses to let you use the role, check that you are not signed in as the root user, because root cannot use roles.</p>
+    <p>An IAM user is not a good substitute. In newer AWS accounts that are organized as projects, IAM users cannot have a password, so they would need a long-lived access key.</p>
   </details>
 
   <details id="help-trouble" name="help">

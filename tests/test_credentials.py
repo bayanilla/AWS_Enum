@@ -137,8 +137,8 @@ def test_login_needs_a_single_sign_on_profile_and_the_cli(monkeypatch):
         Credentials().login()
 
 
-def test_a_profile_made_by_aws_login_works(tmp_path, monkeypatch):
-    """botocore reads these only when its optional CRT package is installed."""
+def test_a_profile_made_by_aws_login_works_and_can_use_a_role(accounts, tmp_path, monkeypatch):
+    """botocore reads these only when its optional CRT package is installed. Help has both set-ups."""
     name = "arn:aws:iam::111111111111:user/analyst"
     config = tmp_path / "config"
     config.write_text(f"[profile console]\nlogin_session = {name}\nregion = us-east-1\n")
@@ -159,3 +159,11 @@ def test_a_profile_made_by_aws_login_works(tmp_path, monkeypatch):
     found = scanner.open_session("console").get_credentials().get_frozen_credentials()
 
     assert (found.access_key, found.token) == (KEY, TOKEN)
+
+    with config.open("a") as more:
+        more.write(
+            "[profile reader]\nrole_arn = arn:aws:iam::111111111111:role/Reader\nsource_profile = console\n"
+        )
+    role = scanner.open_session("reader").get_credentials()
+    assert role.method == "assume-role"
+    assert role.get_frozen_credentials().access_key not in ("", KEY)
