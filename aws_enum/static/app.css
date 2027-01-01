@@ -13,6 +13,10 @@ button.cell { border: 0; background: none; padding: 0; }
 button.link:hover { text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 20px; background: var(--bar); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.brand img { height: 36px; width: auto; max-width: 180px; object-fit: contain; flex: none; }
+.brand img.small { height: 24px; max-width: 96px; }
+.preview { min-height: 58px; margin: 4px 0 0; padding: 10px 14px; background: var(--bar); border: 1px solid var(--line); border-radius: var(--radius); font-size: 16px; font-weight: 700; }
 .spacer { flex: 1; }
 .scan-picker { color: var(--muted); min-width: 0; }
 .scan-picker select { color: var(--ink); max-width: 60vw; }
@@ -45,7 +49,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .menu button:hover { background: var(--hover); }
 .menu .who { display: block; overflow-wrap: anywhere; }
 .field { display: block; margin-top: 12px; }
-.field select, .field textarea { display: block; width: 100%; margin-top: 4px; }
+.field select, .field textarea, .field input { display: block; width: 100%; margin-top: 4px; }
+.option { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
 #pasted { display: block; width: 100%; margin-top: 6px; -webkit-text-security: disc; font: 12px ui-monospace, monospace; resize: vertical; }
 #sso { margin-top: 14px; }
 #sso-status { white-space: pre-wrap; overflow-wrap: anywhere; }

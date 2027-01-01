@@ -7,12 +7,14 @@ import pytest
 
 from aws_enum import server
 from aws_enum.__main__ import main
+from aws_enum.branding import BrandingFile
 from aws_enum.store import Store, to_csv
 
 
 @pytest.fixture
 def app(accounts, tmp_path):
-    return server.create_app(Store(tmp_path / "scans"), key="test-key")
+    branding = BrandingFile(tmp_path / "branding.json")
+    return server.create_app(Store(tmp_path / "scans"), key="test-key", branding=branding)
 
 
 @pytest.fixture

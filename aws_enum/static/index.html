@@ -10,7 +10,7 @@
 </head>
 <body>
 <header>
-  <h1>AWS Enum</h1>
+  <h1 class="brand"><img id="brand-logo" alt="" hidden><span id="brand-name">AWS Enum</span></h1>
   <label class="scan-picker">Scan <select id="scan-select"></select></label>
   <span class="spacer"></span>
   <button id="new-scan" class="primary">New scan</button>
@@ -23,6 +23,7 @@
   <fieldset id="theme-choices"><legend>Theme</legend></fieldset>
   <hr>
   <button id="credentials-open">Credentials<span class="hint who" id="menu-who"></span></button>
+  <button id="branding-open">Branding</button>
   <button id="help-open">Help</button>
   <button id="about-open">About AWS Enum</button>
 </div>
@@ -136,6 +137,30 @@
   </div>
 </dialog>
 
+<dialog id="branding-dialog" aria-labelledby="branding-title">
+  <h2 id="branding-title">Branding</h2>
+  <p>Add your own logo, and a name before “AWS Enum”. Both are saved on this computer.</p>
+  <p class="hint">Preview</p>
+  <div class="brand preview"><img id="preview-logo" alt="" hidden><span id="preview-name"></span></div>
+  <form id="branding-form">
+    <label class="field">Name before “AWS Enum” <input name="prefix" maxlength="40" placeholder="Your company" autocomplete="off"></label>
+    <label class="field">Logo <input name="logo" type="file" accept="image/png,image/jpeg,image/gif,image/webp"></label>
+    <p class="hint">PNG, JPEG, GIF or WebP, up to 512 KB. A square or wide picture with a transparent background works best.</p>
+    <label class="option" id="remove-logo" hidden><input type="checkbox" name="remove_logo"> Remove the current logo</label>
+    <fieldset>
+      <legend>Logo size</legend>
+      <label class="option"><input type="radio" name="logo_size" value="small"> Small</label>
+      <label class="option"><input type="radio" name="logo_size" value="medium"> Medium</label>
+    </fieldset>
+    <p class="error" id="branding-error" role="alert"></p>
+    <div class="actions footer">
+      <button type="button" class="link" id="branding-reset">Reset to AWS Enum</button>
+      <button type="button" id="branding-cancel">Cancel</button>
+      <button type="submit" class="primary">Save branding</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="help-dialog" class="help" aria-labelledby="help-title">
   <h2 id="help-title">Help</h2>
   <details id="help-credentials" name="help" open>
@@ -236,6 +261,17 @@
     </ol>
     <p>When your sign-in expires, run <code>aws login --profile aws-enum</code> again. The role keeps working. If AWS refuses to let you use the role, check that you are not signed in as the root user, because root cannot use roles.</p>
     <p>An IAM user is not a good substitute. In newer AWS accounts that are organized as projects, IAM users cannot have a password, so they would need a long-lived access key.</p>
+  </details>
+
+  <details id="help-branding" name="help">
+    <summary>5. Add your own name and logo</summary>
+    <ol>
+      <li>Click the gear at the top right, then <b>Branding</b>.</li>
+      <li>Type the name to show before “AWS Enum”, such as your company, or leave it empty.</li>
+      <li>Under <b>Logo</b>, choose a PNG, JPEG, GIF or WebP picture of up to 512 KB. The preview shows how it will look.</li>
+      <li>Choose <b>Small</b> or <b>Medium</b> and click <b>Save branding</b>.</li>
+    </ol>
+    <p>The name and logo are saved on this computer and are still there the next time you start AWS Enum. To go back, click <b>Reset to AWS Enum</b>.</p>
   </details>
 
   <details id="help-trouble" name="help">

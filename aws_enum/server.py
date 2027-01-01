@@ -14,6 +14,7 @@ import boto3
 from flask import Flask, Response, abort, jsonify, redirect, request, send_from_directory
 
 from . import __version__, scanner
+from .branding import MAX_REQUEST_BYTES, BrandingFile
 from .credentials import Credentials
 from .permissions import iam_policy
 from .store import Store, to_csv
@@ -22,11 +23,17 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 COOKIE = "aws_enum_key"
 
 
-def create_app(store: Store | None = None, key: str | None = None, demo: bool = False) -> Flask:
+def create_app(
+    store: Store | None = None,
+    key: str | None = None,
+    demo: bool = False,
+    branding: BrandingFile | None = None,
+) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["KEY"] = key or secrets.token_urlsafe(24)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
     store = store or Store()
+    branding = branding or BrandingFile()
     credentials = Credentials()
     running: dict[str, scanner.Scan] = {}
     start_lock = threading.Lock()
@@ -48,7 +55,7 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
     @app.after_request
     def headers(response):
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+            "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -77,6 +84,25 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
             version=__version__,
             folder=str(store.folder),
         )
+
+    @app.get("/api/branding")
+    def show_branding():
+        return jsonify(branding.load().describe())
+
+    @app.post("/api/branding")
+    def change_branding():
+        request.max_content_length = MAX_REQUEST_BYTES  # only this request can carry a picture
+        return jsonify(branding.update(request.get_json()).describe())
+
+    @app.post("/api/branding/reset")
+    def reset_branding():
+        request.get_json()  # a page on another port can send a form here, but not JSON
+        return jsonify(branding.reset().describe())
+
+    @app.get("/api/branding/logo")
+    def logo():
+        saved = branding.load()
+        return Response(saved.logo, mimetype=saved.logo_type) if saved.logo else abort(404)
 
     def describe_identity(session) -> dict:
         found = scanner.identify(session)

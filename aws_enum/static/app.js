@@ -310,6 +310,85 @@ $("menu").addEventListener("beforetoggle", (event) => {
   $("menu").style.top = `${box.bottom + 6}px`;
   $("menu").style.right = `${document.documentElement.clientWidth - box.right}px`;
 });
+// --- Branding: the person's own name and logo, as in Cyber Terrain Scout ---------------------------
+
+let branding = { prefix: "", logo: "", logo_size: "medium" }, chosenLogo = "";
+const MAX_LOGO_KB = 512;
+const brandName = (prefix) => `${prefix.replace(/\s+/g, " ").trim()} AWS Enum`.trim();
+function showLogo(img, url, size) {
+  img.hidden = !url;
+  if (url) img.src = url;
+  else img.removeAttribute("src");
+  img.classList.toggle("small", size === "small");
+}
+function showBranding(saved) {
+  branding = saved;
+  document.title = $("brand-name").textContent = brandName(saved.prefix);
+  showLogo($("brand-logo"), saved.logo, saved.logo_size);
+  document.querySelector("link[rel=icon]")?.remove();
+  if (saved.logo) document.head.append(h("link", { rel: "icon", href: saved.logo }));
+}
+function previewBranding() {
+  const form = $("branding-form");
+  $("preview-name").textContent = brandName(form.prefix.value);
+  showLogo($("preview-logo"), chosenLogo || (form.remove_logo.checked ? "" : branding.logo), form.logo_size.value);
+}
+function dropChosenLogo() {
+  URL.revokeObjectURL(chosenLogo);
+  chosenLogo = "";
+}
+async function asBase64(file) {
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("The browser could not read that file. Choose it again."));
+    reader.readAsDataURL(file);
+  });
+  return url.slice(url.indexOf(",") + 1);
+}
+async function changeBranding(path, makeBody) {
+  $("branding-error").textContent = "";
+  try {
+    showBranding(await api(path, await makeBody()));
+    $("branding-dialog").close();
+  } catch (error) {
+    $("branding-error").textContent = error.message;
+  }
+}
+$("branding-open").onclick = () => {
+  const form = $("branding-form");
+  $("menu").hidePopover();
+  form.reset();
+  form.prefix.value = branding.prefix;
+  form.logo_size.value = branding.logo_size;
+  $("remove-logo").hidden = !branding.logo;
+  $("branding-error").textContent = "";
+  previewBranding();
+  $("branding-dialog").showModal();
+};
+$("branding-form").oninput = previewBranding;
+$("branding-form").logo.onchange = (event) => {
+  const file = event.target.files[0];
+  const tooBig = file && file.size > MAX_LOGO_KB * 1024;
+  dropChosenLogo();
+  if (tooBig) event.target.value = "";
+  else if (file) chosenLogo = URL.createObjectURL(file);
+  $("branding-error").textContent = tooBig ? `The logo must be ${MAX_LOGO_KB} KB or smaller.` : "";
+  previewBranding();
+};
+$("branding-form").onsubmit = (event) => {
+  event.preventDefault();
+  const form = event.target, file = form.logo.files[0];
+  changeBranding("/api/branding", async () => ({
+    prefix: form.prefix.value, logo_size: form.logo_size.value, remove_logo: form.remove_logo.checked,
+    logo: file ? await asBase64(file) : "",
+  }));
+};
+$("branding-reset").onclick = () => changeBranding("/api/branding/reset", () => ({}));
+$("branding-cancel").onclick = () => $("branding-dialog").close();
+$("branding-dialog").onclose = dropChosenLogo;
+api("/api/branding").then(showBranding).catch(() => { /* start() reports that the server cannot be reached */ });
+
 $("about-open").onclick = () => {
   $("menu").hidePopover();
   $("about-dialog").showModal();
