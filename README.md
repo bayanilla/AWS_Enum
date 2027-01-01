@@ -10,22 +10,30 @@ It only reads from AWS. Use it on accounts you own or are authorized to review.
 
 ## Try it without an AWS account
 
-You need Python 3.10 or later.
+You need Python 3.10 or later, on macOS or Linux.
 
 ```sh
 git clone https://github.com/bayanilla/AWS_Enum.git
 cd AWS_Enum
+./start.sh --demo
+```
+
+The first run sets everything up in a `.venv` folder, which can take a few minutes. Later runs open the tool right away. Press Ctrl+C in the terminal to stop it.
+
+The demo scans a simulated organization with three accounts. Nothing is sent to AWS.
+
+To set it up by hand instead:
+
+```sh
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e '.[demo]'
 aws-enum ui --demo
 ```
 
-The demo scans a simulated organization with three accounts. Nothing is sent to AWS.
-
 ## Scan a real account
 
 1. Sign in the way you already do for the AWS CLI, for example `aws sso login --profile my-profile`.
-2. Run `aws-enum`. It opens the page, or prints the address to open.
+2. Run `./start.sh`. It opens the page, or prints the address to open.
 3. Open the gear at the top right and choose **Credentials**. Pick your profile, and check that the account and role shown are the ones you mean. If the profile uses single sign-on, you can sign in from there too.
 4. Choose **New scan**.
 
@@ -33,7 +41,7 @@ If you cannot use a profile, **Credentials** also has a box for temporary creden
 
 To scan an **organization**, sign in to a delegated administrator account, such as your security account. It needs permission to list the organization's accounts. The management account also works, but AWS [recommends using it only for tasks that need it](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_best-practices_mgmt-acct.html). Enter the name of a role that exists in every member account and that your profile can assume. Accounts where the role is missing are listed under **Gaps**, and the scan carries on.
 
-You can also scan without the page. The result appears in the page the next time you open it:
+You can also scan without the page. The result appears in the page the next time you open it. Run `. .venv/bin/activate` first, so that the terminal finds `aws-enum`:
 
 ```sh
 aws-enum scan --profile my-profile
