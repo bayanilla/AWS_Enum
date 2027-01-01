@@ -55,9 +55,41 @@ The Overview has four views in its **View** list: Balanced (the default), Exposu
 
 The gear at the top right has the themes, which are the same seven as in Cyber Terrain Scout. Graphite is the default, and your browser remembers your choice.
 
-## Permissions
+## Create a read-only role (recommended)
 
-To have AWS enforce read-only access as well, create a role with the AWS managed SecurityAudit and AWSResourceExplorerReadOnlyAccess policies and use it through your sign-in. **Help** in the gear menu has the steps.
+AWS Enum refuses to send any call that is not on its read-only list. If your sign-in can change things, you can also have AWS refuse them. You create a role that can only read, and AWS Enum uses it through your sign-in. This needs no password and no access key. **Help** in the gear menu has the same steps, with copy buttons.
+
+**Create the role**
+
+1. In the AWS Console, search for **IAM** and open it.
+2. Click **Roles**, then **Create role**.
+3. Choose **AWS account**, leave **This account** selected, and click **Next**.
+4. Search for **SecurityAudit** and tick the policy with exactly that name. Then search for **AWSResourceExplorerReadOnlyAccess**, tick it too, and click **Next**.
+5. Enter **AWSEnumReadOnly** as the role name and click **Create role**.
+
+If you already made the role with only one of the two policies, open it in IAM, click **Add permissions**, then **Attach policies**, and tick the other one.
+
+**Save it as a profile**
+
+Sign in with `aws login --profile aws-enum`, then run these three commands one at a time. They print nothing when they work.
+
+```sh
+aws configure set role_arn "arn:aws:iam::$(aws sts get-caller-identity --profile aws-enum --query Account --output text):role/AWSEnumReadOnly" --profile aws-enum-readonly
+aws configure set source_profile aws-enum --profile aws-enum-readonly
+aws configure set region "$(aws configure get region --profile aws-enum)" --profile aws-enum-readonly
+```
+
+**Use it**
+
+1. Open the gear and choose **Credentials**. If you are connected, click **Use a different account**.
+2. Click **A saved AWS profile**, choose **aws-enum-readonly**, and click **Connect**.
+3. Check that **Signed in as** starts with **assumed-role/AWSEnumReadOnly**, then click **Continue to scan**.
+
+When your sign-in expires, run `aws login --profile aws-enum` again. The role keeps working. If AWS refuses to let you use the role, check that you are not signed in as the root user, because root cannot use roles.
+
+An IAM user is not a good substitute. In newer AWS accounts that are organized as projects, IAM users cannot have a password, so they would need a long-lived access key.
+
+## Permissions
 
 `aws-enum policy` prints an IAM policy with exactly the actions the tool uses. To scan an organization, the starting profile also needs `sts:AssumeRole` on the member role, and each member role must trust the account you start from.
 
