@@ -206,7 +206,7 @@
   </details>
 
   <details id="help-readonly" name="help">
-    <summary>4. Have AWS enforce read-only access (optional)</summary>
+    <summary>4. Create a read-only role for AWS Enum (recommended)</summary>
     <p>AWS Enum refuses to send any call that is not on its read-only list. If your sign-in can change things, you can also have AWS refuse them. You create a role that can only read, and AWS Enum uses it through your sign-in. This needs no password and no access key.</p>
 
     <h3>Create the role</h3>
@@ -217,6 +217,7 @@
       <li>Search for <b>SecurityAudit</b> and tick the policy with exactly that name. Then search for <b>AWSResourceExplorerReadOnlyAccess</b>, tick it too, and click <b>Next</b>.</li>
       <li>Enter <b>AWSEnumReadOnly</b> as the role name and click <b>Create role</b>.</li>
     </ol>
+    <p>If you already made the role with only one of the two policies, open it in IAM, click <b>Add permissions</b>, then <b>Attach policies</b>, and tick the other one.</p>
 
     <h3>Save it as a profile</h3>
     <ol>
