@@ -8,7 +8,8 @@ from dataclasses import asdict, dataclass, field
 
 SEVERITIES = ("critical", "high", "medium", "low")
 # Results of a visibility check. "unknown" means the check could not run, which is not the same as "off".
-STATUSES = ("on", "partial", "off", "unknown", "n/a")
+# "blocked" means an organization policy denies the service, so nobody in the account can use it.
+STATUSES = ("on", "partial", "off", "blocked", "unknown", "n/a")
 
 
 @dataclass
@@ -74,6 +75,7 @@ class Account:
     status: str = "pending"  # pending | scanning | done | failed
     message: str = ""
     regions: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)  # regions where an organization policy denies EC2
 
 
 class Scan:

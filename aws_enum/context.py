@@ -18,6 +18,7 @@ CLIENT_CONFIG = Config(
     user_agent_extra="aws-enum",
 )
 _DENIED = ("AccessDenied", "Unauthorized", "NotAuthorized", "AuthorizationError", "Forbidden")
+_POLICY_BLOCK = "service control policy"  # part of what AWS says when an organization policy denies a call
 _client_lock = threading.Lock()  # creating clients from a shared boto3 session is not thread safe
 
 
@@ -31,6 +32,10 @@ def classify(error: Exception) -> tuple[str, str]:
     if isinstance(error, EndpointConnectionError | ConnectTimeoutError | ReadTimeoutError):
         return "unreachable", str(error)[:400]
     return "error", f"{type(error).__name__}: {error}"[:400]
+
+
+def blocked_by_organization(message: str) -> bool:
+    return _POLICY_BLOCK in message.lower()
 
 
 def tag_map(tags) -> dict[str, str]:
@@ -61,6 +66,7 @@ class Context:
         partition: str,
         home_region: str,
         known: set[str],
+        open_region: str = "",
     ):
         self.scan = scan
         self.session = session
@@ -68,6 +74,8 @@ class Context:
         self.partition = partition
         self.home_region = home_region
         self.known_accounts = known
+        # A region that answers. It differs from home_region in accounts limited to another region.
+        self.open_region = open_region or home_region
         # Where API calls go, and the region recorded on results ("global" for account-wide collectors).
         self.call_region = home_region if region == "global" else region
         self.region = region

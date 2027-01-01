@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from .context import blocked_by_organization
 from .model import Asset, Check, Finding, Gap, Scan
 
 SENSITIVE_PORTS = {
@@ -80,6 +81,8 @@ _OFF = {
 
 
 def analyze(scan: Scan, account: str) -> None:
+    _blocked_regions(scan, account)
+    _blocked_sources(scan, account)
     assets = [a for a in scan.assets.values() if a.account == account]
     groups = {a.id: a for a in assets if a.type == "security group"}
     _network_exposure(scan, assets, groups)
@@ -87,6 +90,57 @@ def analyze(scan: Scan, account: str) -> None:
     _host_access(scan, account, assets)
     _missing_sources(scan, account)
     _untagged_gap(scan, account)
+
+
+def _blocked_regions(scan: Scan, account: str) -> None:
+    """Report regions that an organization policy closes once, not as one refusal per service and region."""
+    record = next((a for a in scan.accounts if a.id == account), None)
+    refusals = {
+        region: gap.message
+        for (owner, region, what, reason), gap in scan.gaps.items()
+        if owner == account and what == "EC2 instances" and reason == "denied"
+    }
+    # AWS does not always name the policy. A refusal here while another region answers means the same thing.
+    another_answers = bool(record) and any(r not in refusals for r in record.regions)
+    blocked = sorted(
+        r for r, message in refusals.items() if another_answers or blocked_by_organization(message)
+    )
+    if not blocked:
+        return
+    record.blocked = blocked
+    record.regions = [r for r in record.regions if r not in blocked]
+    refused = [k for k in scan.gaps if k[0] == account and k[1] in blocked and k[3] == "denied"]
+    count = sum(scan.gaps.pop(key).count for key in refused)
+    scan.checks = [
+        c for c in scan.checks if not (c.account == account and c.region in blocked and c.status == "unknown")
+    ]
+    scan.add_gap(
+        Gap(
+            account,
+            blocked[0] if len(blocked) == 1 else "multiple",
+            "Regions that are closed to this account",
+            "denied",
+            f"A policy denies most calls in {', '.join(blocked)}. This is normal for accounts that "
+            "are limited to a home region. Anything created there before the policy applied would not be listed.",
+            count,
+        )
+    )
+
+
+def _blocked_sources(scan: Scan, account: str) -> None:
+    for check in scan.checks:
+        gap = scan.gaps.get((check.account, check.region, check.source, "denied"))
+        if (
+            check.account == account
+            and check.status == "unknown"
+            and gap
+            and blocked_by_organization(gap.message)
+        ):
+            check.status = "blocked"
+            check.note = (
+                "An organization policy denies this service here, so the scan cannot read it. New AWS accounts do not "
+                "include every service. Help explains what that means."
+            )
 
 
 def _open_rules(asset: Asset, groups: dict[str, Asset], version: int | None = None) -> list[dict]:
@@ -315,7 +369,7 @@ def _missing_sources(scan: Scan, account: str) -> None:
     for source, checks in missing.items():
         severity, title, detail, next_step = _OFF[source]
         regions = sorted(c.region for c in checks)
-        total = len(_regions(scan, account))
+        total = len({c.region for c in scan.checks if c.account == account})
         where = f"Affects {len(regions)} of {total} regions scanned: {', '.join(regions)}."
         scan.add(
             Finding(

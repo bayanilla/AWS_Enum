@@ -85,7 +85,10 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
 
     @app.get("/api/identity")
     def identity():
-        return jsonify(describe_identity(credentials.session()))
+        try:
+            return jsonify(describe_identity(credentials.session()))
+        except scanner.NotConnected:
+            return jsonify(account="")
 
     @app.get("/api/credentials")
     def show_credentials():

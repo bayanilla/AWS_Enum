@@ -254,11 +254,11 @@ def _role(ctx: Context, role: dict, admin: bool):
 
 @collector("s3", "S3 buckets")
 def buckets(ctx: Context):
-    client = ctx.client("s3")
+    client = ctx.client("s3", ctx.open_region)
     found = list(ctx.pages(client, "list_buckets", "Buckets"))
     ok, block = ctx.attempt(
         "S3 account public access block",
-        lambda: ctx.client("s3control").get_public_access_block(AccountId=ctx.account),
+        lambda: ctx.client("s3control", ctx.open_region).get_public_access_block(AccountId=ctx.account),
         absent=("NoSuchPublicAccessBlockConfiguration",),
     )
     account_block = (block or {}).get("PublicAccessBlockConfiguration", {})

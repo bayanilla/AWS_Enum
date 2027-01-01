@@ -18,14 +18,20 @@ const TABS = ["Overview", "Assets", "Exposure", "Visibility", "Gaps"];
 const SOURCES = ["CloudTrail", "GuardDuty", "Config", "Security Hub", "Access Analyzer", "VPC flow logs", "Host access"];
 const SEVERITIES = ["critical", "high", "medium", "low"];
 const PAGE = 200;
-const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
+const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
 let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
 let filters = { text: "", account: "", region: "", type: "", severity: "", public: false };
 
 async function api(path, body) {
   const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const response = await fetch(path, options);
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error("AWS Enum has stopped. In its terminal, run ./start.sh again and leave that terminal open. Then use the new page that opens, and close this one.");
+  }
+  if (response.status === 403) throw new Error("AWS Enum was started again, so this page is out of date. Use the page that opened then, and close this one.");
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `The local server answered ${response.status}. Is aws-enum still running?`);
   return data;
@@ -46,7 +52,7 @@ const mark = (status) => h("span", { class: `mark ${status === "n/a" ? "none" : 
 
 async function start() {
   setup = await api("/api/setup");
-  api("/api/credentials").then(showCredentials).catch((error) => banner(error.message));
+  api("/api/credentials").then(showCredentials).then(identify).catch((error) => banner(error.message));
   $("region-list").append(...setup.regions.map((r) => h("option", { value: r })));
   $("version").textContent = setup.version;
   $("folder").textContent = setup.folder;
@@ -207,10 +213,11 @@ function overview() {
           const needed = places.filter((c) => c.source === source && c.status !== "n/a");
           const on = needed.filter((c) => c.status === "on").length;
           const unknown = needed.filter((c) => c.status === "unknown").length;
-          const status = !needed.length ? "n/a" : on === needed.length ? "on" : unknown === needed.length ? "unknown" : on || needed.some((c) => c.status === "partial") ? "partial" : "off";
+          const blocked = needed.filter((c) => c.status === "blocked").length;
+          const status = !needed.length ? "n/a" : on === needed.length ? "on" : blocked === needed.length ? "blocked" : unknown === needed.length ? "unknown" : on || needed.some((c) => c.status === "partial") ? "partial" : "off";
           return h("li", {}, h("span", { class: "tag" }, mark(status), MARKS[status][1]),
             h("button", { class: "link", onclick: () => show("Visibility") }, source),
-            h("span", { class: "muted" }, needed.length ? `on in ${on} of ${needed.length}${unknown ? `, ${unknown} unknown` : ""}` : ""));
+            h("span", { class: "muted" }, needed.length ? `on in ${on} of ${needed.length}${unknown ? `, ${unknown} unknown` : ""}${blocked ? `, ${blocked} blocked` : ""}` : ""));
         })),
         h("p", { class: "hint" }, "Counted once for each account and region.")),
       h("section", { class: "panel" }, h("h2", {}, "Assets by type"),
@@ -309,7 +316,7 @@ function gaps() {
   return [
     ...(notices.length ? [h("h2", {}, "How this scan was run"), ...notices.map((text) => h("p", { class: "advice" }, text))] : []),
     h("h2", {}, "Accounts"),
-    table(["Account", "Result", "Regions", "Note"], accounts.map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, states[a.status]), h("td", {}, a.regions.length), h("td", {}, a.message)))),
+    table(["Account", "Result", "Regions", "Note"], accounts.map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, states[a.status]), h("td", {}, a.regions.length), h("td", {}, a.message || (a.blocked?.length ? `${count(a.blocked.length, "more region")} closed to this account` : ""))))),
     h("h2", {}, "What the scan could not see"),
     list.length ? table(["What", "Account", "Region", "Why", "Times", "AWS said"], list.map((g) => h("tr", {},
       h("td", {}, g.what), h("td", {}, names[g.account] || g.account), h("td", { class: "fixed" }, g.region), h("td", { class: "fixed" }, reasons[g.reason]), h("td", {}, g.count), h("td", { class: "muted" }, g.message))))
@@ -350,57 +357,114 @@ $("about-open").onclick = () => {
   $("about-dialog").showModal();
 };
 
+// --- Help ----------------------------------------------------------------------------------------
+
+function openHelp(section) {
+  $(section).open = true; // the sections share a name, so this closes the others
+  if (!$("help-dialog").open) $("help-dialog").showModal();
+  $("help-dialog").scrollTop = 0;
+}
+$("help-open").onclick = () => {
+  $("menu").hidePopover();
+  openHelp("help-credentials");
+};
+for (const link of document.querySelectorAll("[data-help]")) link.onclick = () => openHelp(link.dataset.help);
+for (const button of document.querySelectorAll(".command button")) {
+  button.onclick = async () => {
+    await navigator.clipboard.writeText(button.previousElementSibling.textContent);
+    button.textContent = "Copied";
+    setTimeout(() => { button.textContent = "Copy"; }, 2000);
+  };
+}
+
 // --- New scan ------------------------------------------------------------------------------------
 
+const CONSOLE_PROFILE = "aws-enum"; // the name in the `aws login` command on the page
 let credentials, loginTimer;
+let connection; // who AWS says we are, null when not connected, undefined while checking
 
-// Shows who the active credentials belong to, in the gear menu and both dialogs.
+const roleOf = (who) => who.arn.split(":").pop();
+const advice = (who) => who.warnings.map((text) => h("span", { class: "advice" }, text));
+
+// Asks AWS who the credentials belong to, and shows it in the gear menu and both dialogs.
+// Returns what went wrong, or "".
 async function identify() {
-  const places = ["identity", "active"].map($);
-  places.forEach((el) => { el.textContent = "Checking who you are signed in as…"; });
+  connection = undefined;
+  let problem = "";
+  $("identity").textContent = "Checking your connection…";
   $("menu-who").textContent = "";
+  showConnection();
   try {
     const who = await api("/api/identity");
-    const role = who.arn.split(":").pop();
-    places.forEach((el) => el.replaceChildren(
-      h("strong", {}, "Active: "), `account ${who.account}, ${role}${credentials.pasted ? " (pasted)" : ""}`,
-      ...who.warnings.map((text) => h("span", { class: "advice" }, text))));
-    $("menu-who").textContent = `${who.account}, ${role}`;
+    connection = who.account ? who : null;
   } catch (error) {
-    places.forEach((el) => el.replaceChildren(h("span", { class: "error" }, error.message)));
-    $("menu-who").textContent = "Not signed in";
+    connection = null;
+    problem = error.message;
   }
+  if (connection) {
+    $("identity").replaceChildren(h("strong", {}, "Connected: "), `account ${connection.account}, ${roleOf(connection)}`, ...advice(connection));
+  } else {
+    $("identity").textContent = "Not connected to AWS yet.";
+  }
+  $("menu-who").textContent = connection ? `${connection.account}, ${roleOf(connection)}` : "Not connected";
+  showConnection();
+  return problem;
+}
+
+function showConnection(switching = false) {
+  $("checking").hidden = connection !== undefined;
+  $("connected").hidden = $("connected-scan").hidden = !connection || switching;
+  $("connect").hidden = connection === undefined || (Boolean(connection) && !switching);
+  if (!connection) return;
+  $("connected-account").textContent = connection.account;
+  $("connected-as").textContent = roleOf(connection) + (credentials.pasted ? " (pasted keys)" : "");
+  $("connected-advice").replaceChildren(...advice(connection));
 }
 
 function showCredentials(next) {
   credentials = next;
   const options = [{ name: "", sso: next.default_sso }, ...next.profiles];
-  $("profile").replaceChildren(
-    ...(next.pasted ? [h("option", { value: "", selected: true, disabled: true }, "Using pasted credentials")] : []),
-    ...options.map((p) => h("option", { value: p.name, selected: !next.pasted && p.name === next.profile }, p.name || (setup.demo ? "Demo organization" : "Default credentials"))));
-  $("sso").hidden = next.pasted || !options.find((p) => p.name === next.profile)?.sso;
+  $("profile").replaceChildren(...options.map((p) =>
+    h("option", { value: p.name, selected: p.name === next.profile }, p.name || "Default")));
+  $("way-profile").hidden = !next.profiles.length;
   $("forget").hidden = !next.pasted;
-  return identify();
+  showSso();
 }
 
-async function changeCredentials(path, body) {
+function showSso() {
+  const name = $("profile").value;
+  $("sso").hidden = !(name ? credentials.profiles.find((p) => p.name === name)?.sso : credentials.default_sso);
+  $("sso-status").textContent = "";
+}
+
+function chooseWay(way) {
+  for (const input of document.querySelectorAll("[name=way]")) input.checked = input.value === way;
+  for (const form of document.querySelectorAll(".way")) form.hidden = form.dataset.way !== way;
+  $("credentials-error").textContent = "";
+}
+
+// Runs one attempt to connect, with its button off and any problem shown under the steps.
+async function attempt(form, action) {
+  const button = form.querySelector("[type=submit]");
+  button.disabled = true;
   $("credentials-error").textContent = "";
   try {
-    const next = await api(path, body);
-    await showCredentials(next);
-    return true;
+    await action();
+    const problem = await identify();
+    if (!connection) throw new Error(problem || "This profile has no saved sign-in. Choose another way to connect.");
   } catch (error) {
     $("credentials-error").textContent = error.message;
-    return false;
+  } finally {
+    button.disabled = false;
   }
 }
+const choose = async (body) => showCredentials(await api("/api/credentials", body));
 
 function followLogin(login) {
   clearTimeout(loginTimer);
-  const texts = { running: "Finish signing in in the browser window that opened.", done: "Signed in.", failed: "Sign-in did not finish.", idle: "" };
+  const texts = { running: "Finish signing in in the browser window that opened.", done: "Signed in. Now click Connect.", failed: "Sign-in did not finish.", idle: "" };
   $("sso-status").textContent = [texts[login.status], login.status === "done" ? "" : login.output.trim()].filter(Boolean).join("\n");
   $("sso-login").disabled = login.status === "running";
-  if (login.status === "done") identify();
   if (login.status === "running") {
     loginTimer = setTimeout(() => api("/api/login").then(followLogin).catch((error) => {
       $("sso-login").disabled = false;
@@ -409,36 +473,72 @@ function followLogin(login) {
   }
 }
 
-function openCredentials() {
-  $("credentials-error").textContent = $("sso-status").textContent = "";
+async function openCredentials() {
+  chooseWay("");
+  connection = undefined; // show nothing to act on until both answers are in
+  showConnection();
   $("credentials-dialog").showModal();
-  identify();
+  try {
+    showCredentials(await api("/api/credentials")); // read again, so that a profile made since is listed
+    $("credentials-error").textContent = await identify();
+  } catch (error) {
+    $("credentials-error").textContent = error.message;
+  }
 }
 $("credentials-open").onclick = () => {
   $("menu").hidePopover();
   openCredentials();
 };
 $("change-credentials").onclick = openCredentials;
+$("switch").onclick = () => showConnection(true);
 $("credentials-close").onclick = () => $("credentials-dialog").close();
-$("credentials-dialog").onclose = () => { $("pasted").value = ""; };
-$("profile").onchange = (event) => changeCredentials("/api/credentials", { profile: event.target.value });
-$("forget").onclick = () => changeCredentials("/api/credentials/forget", {});
-$("pasted").oninput = () => { $("credentials-error").textContent = ""; };
-$("sso-login").onclick = () => {
-  $("credentials-error").textContent = "";
-  api("/api/login", {}).then(followLogin).catch((error) => { $("credentials-error").textContent = error.message; });
+$("connected-scan").onclick = () => {
+  $("credentials-dialog").close();
+  if (!$("scan-dialog").open) openDialog();
 };
-$("paste-form").onsubmit = async (event) => {
+$("credentials-dialog").onclose = () => { $("pasted").value = ""; };
+for (const input of document.querySelectorAll("[name=way]")) input.onchange = () => chooseWay(input.value);
+$("profile").onchange = showSso;
+$("pasted").oninput = () => { $("credentials-error").textContent = ""; };
+$("forget").onclick = async () => {
+  chooseWay("");
+  await api("/api/credentials/forget", {}).then(showCredentials);
+  await identify();
+};
+$("sso-login").onclick = async () => {
+  $("credentials-error").textContent = "";
+  try {
+    await api("/api/credentials", { profile: $("profile").value });
+    followLogin(await api("/api/login", {}));
+  } catch (error) {
+    $("credentials-error").textContent = error.message;
+  }
+};
+$("paste-form").onsubmit = (event) => {
   event.preventDefault();
   const pasted = $("pasted").value;
   $("pasted").value = ""; // do not leave them on the page, whether or not AWS accepts them
-  if (await changeCredentials("/api/credentials", { pasted })) $("paste-box").open = false;
+  attempt(event.target, () => choose({ pasted }));
+};
+$("profile-form").onsubmit = (event) => {
+  event.preventDefault();
+  attempt(event.target, () => choose({ profile: $("profile").value }));
+};
+$("console-form").onsubmit = (event) => {
+  event.preventDefault();
+  attempt(event.target, async () => {
+    const { profiles } = await api("/api/credentials");
+    if (!profiles.some((p) => p.name === CONSOLE_PROFILE)) {
+      throw new Error("The sign-in has not finished yet. Run the command in step 2, answer what the terminal asks until it says the profile is updated, then click Connect.");
+    }
+    await choose({ profile: CONSOLE_PROFILE });
+  });
 };
 
 function openDialog() {
+  if (connection === null) return openCredentials(); // it leads back here once connected
   $("scan-error").textContent = "";
   $("scan-dialog").showModal();
-  identify();
 }
 
 $("new-scan").onclick = $("first-scan").onclick = openDialog;

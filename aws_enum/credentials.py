@@ -41,7 +41,7 @@ def parse(pasted: str) -> dict[str, str]:
             found[field] = value
     if "key" not in found or "secret" not in found:
         raise ScanError(
-            "No AWS credentials were found in that text. Copy the whole block from the access portal."
+            "No AWS credentials were found in that text. Paste the whole block. Help shows where to get it."
         )
     if "token" not in found or found["key"].startswith("AKIA"):
         raise ScanError(
