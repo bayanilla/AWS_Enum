@@ -1,9 +1,9 @@
 /* The themes of Cyber Terrain Scout, with the same names, order and colors (THEMES and CSS in its cts/report.py,
-   severity colors from its cts/static/explorer.css). Everything else in app.css uses these roles. */
+   severity colors from its cts/static/explorer.css), except that Graphite has a steel blue accent here. Everything else in app.css uses these roles. */
 :root, [data-theme="graphite"] {
   color-scheme: dark;
   --page: #111214; --surface: #17181b; --ink: #e6e6e3; --muted: #a0a19d; --line: #2b2d31; --head: #1b1c20; --bar: #0c0d0e;
-  --accent: #45b0c2; --accent-hi: #62c1d1; --accent-ink: #0c0d0e; --selected: #16292e;
+  --accent: #7a94b0; --accent-hi: #96adc6; --accent-ink: #0c0d0e; --selected: #1d2631;
   --control: #1e2024; --control-line: #3a3c41; --control-line-hi: #505358; --hover: #24262a; --radius: 4px;
   --critical: #e5534b; --serious: #d98845; --warning: #c9a544; --neutral: #8e8f8b; --good: #0aac23; --on-status: #101010;
   --blocked: #6d7076;
