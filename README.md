@@ -125,6 +125,10 @@ Scans are saved in `~/.aws-enum/scans`, readable only by you. They describe your
 
 The page is served to your computer only, and needs the key in the address that `aws-enum` prints. Credentials are never saved or added to a scan.
 
+## Your own name and logo
+
+Open the gear and choose **Branding** to add your logo and a name before "AWS Enum", such as your company. It works like the Branding page of Cyber Terrain Scout. Logos can be PNG, JPEG, GIF or WebP, up to 512 KB and 2048 by 2048 pixels. Both are saved in `~/.aws-enum/branding.json` and nothing is uploaded.
+
 ## Development
 
 ```sh
