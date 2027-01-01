@@ -51,6 +51,8 @@ aws-enum scan --profile my-profile
 aws-enum scan --profile my-profile --organization --role SecurityAudit --region us-east-1 --region eu-west-1
 ```
 
+The Overview has four views in its **View** list: Balanced (the default), Exposure first, Inventory first and Incident response. Your browser remembers your choice.
+
 The gear at the top right has the themes, which are the same seven as in Cyber Terrain Scout. Graphite is the default, and your browser remembers your choice.
 
 ## Permissions

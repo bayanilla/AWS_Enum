@@ -21,7 +21,7 @@ const PAGE = 200;
 const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
 let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
-let filters = { text: "", account: "", region: "", type: "", severity: "", public: false };
+let filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: false };
 
 async function api(path, body) {
   const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -39,7 +39,7 @@ async function api(path, body) {
 
 const ACRONYMS = /\b(vpc|dns|ip|ips|api|id|arn|url|urls|acl)\b/g;
 const title = (text) => {
-  const words = text.replaceAll("_", " ").replace(ACRONYMS, (w) => w.toUpperCase().replace(/S$/, "s"));
+  const words = text.replaceAll("_", " ").replace(ACRONYMS, (w) => w.toUpperCase().replace(/(IP|URL)S$/, "$1s"));
   return words.charAt(0).toUpperCase() + words.slice(1);
 };
 const count = (n, one, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -99,7 +99,7 @@ async function open(id) {
   if (scan.status === "failed") banner(`This scan failed. ${scan.message}`);
   else if (scan.status === "cancelled") banner("This scan was stopped early, so the results are incomplete.");
   else if (!setup.demo) banner("");
-  filters = { text: "", account: "", region: "", type: "", severity: "", public: false };
+  filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: false };
   $("results").hidden = false;
   show(tab);
 }
@@ -139,7 +139,7 @@ function matches(row, search = filters.text) {
     && (!filters.region || row.region === filters.region)
     && (!search || search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => (row.haystack || JSON.stringify(row).toLowerCase()).includes(word)));
 }
-const assets = () => scan.assets.filter((a) => matches(a) && (!filters.type || a.type === filters.type) && (!filters.public || a.public));
+const assets = () => scan.assets.filter((a) => matches(a) && (!filters.type || a.type === filters.type) && (!filters.category || category(a) === filters.category) && (!filters.public || a.public));
 const findings = (...categories) => scan.findings.filter((f) => categories.includes(f.category) && matches(f) && (!filters.severity || f.severity === filters.severity));
 
 function picker(key, label, values, text = (v) => v) {
@@ -151,7 +151,9 @@ function picker(key, label, values, text = (v) => v) {
 function drawFilters() {
   const unique = (rows, key) => [...new Set(rows.map((r) => r[key]))].filter(Boolean).sort();
   const parts = [];
-  if (tab !== "Overview") {
+  if (tab === "Overview") {
+    parts.push(viewPicker());
+  } else {
     parts.push(h("input", {
       type: "search", value: filters.text, "aria-label": "Search",
       placeholder: tab === "Assets" ? "Search by name, IP, ARN, access key, tag…" : "Search",
@@ -160,7 +162,7 @@ function drawFilters() {
   }
   if (scan.accounts.length > 1) parts.push(picker("account", "All accounts", scan.accounts.map((a) => a.id), accountName));
   if (tab === "Assets") {
-    parts.push(picker("region", "All regions", unique(scan.assets, "region")), picker("type", "All types", unique(scan.assets, "type"), title));
+    parts.push(picker("region", "All regions", unique(scan.assets, "region")), picker("category", "All categories", CATEGORIES), picker("type", "All types", unique(scan.assets, "type"), title));
     parts.push(h("label", { class: "check" }, h("input", { type: "checkbox", checked: filters.public, onchange: (e) => { filters.public = e.target.checked; render(); } }), "Internet-facing only"));
   }
   if (tab === "Exposure") parts.push(picker("severity", "All severities", SEVERITIES, title));
@@ -172,7 +174,7 @@ function drawFilters() {
 // --- Views ---------------------------------------------------------------------------------------
 
 function show(name, changes = {}) {
-  if (name !== tab) filters = { ...filters, text: "", region: "", type: "", severity: "", public: false };
+  if (name !== tab) filters = { ...filters, text: "", region: "", type: "", category: "", severity: "", public: false };
   tab = name;
   Object.assign(filters, changes);
   document.querySelector(".tabs").replaceChildren(...TABS.map((t) =>
@@ -184,50 +186,6 @@ function show(name, changes = {}) {
 function render(keepPage = false) {
   if (!keepPage) shown = PAGE;
   $("view").replaceChildren(...{ Overview: overview, Assets: assetTable, Exposure: exposure, Visibility: visibility, Gaps: gaps }[tab]());
-}
-
-function overview() {
-  const list = scan.assets.filter((row) => matches(row));
-  const urgent = scan.findings.filter((f) => matches(f) && (f.severity === "critical" || f.severity === "high"));
-  const missing = scan.gaps.filter((row) => matches(row));
-  const tile = (value, label, go) => h("button", { class: "tile", onclick: go }, h("b", {}, value.toLocaleString()), h("span", {}, label));
-  const byType = Object.entries(Object.groupBy(list, (a) => a.type)).map(([type, rows]) => [type, rows.length]).sort((a, b) => b[1] - a[1]);
-  const most = byType[0]?.[1] || 1;
-  const rest = byType.length - 12;
-  const grouped = group(urgent).slice(0, 8);
-  const places = scan.checks.filter((row) => matches(row));
-  return [
-    h("div", { class: "tiles" },
-      tile(filters.account ? 1 : scan.accounts.length, scan.accounts.length === 1 || filters.account ? "account" : "accounts", () => show("Gaps")),
-      tile(list.length, "assets", () => show("Assets")),
-      tile(list.filter((a) => a.public).length, "internet-facing assets", () => show("Assets", { public: true })),
-      tile(urgent.length, "critical and high findings", () => show("Exposure")),
-      tile(missing.length, "gaps in what we could see", () => show("Gaps"))),
-    h("div", { class: "columns" },
-      h("section", { class: "panel" }, h("h2", {}, "Look at these first"),
-        grouped.length ? h("ul", { class: "list" }, grouped.map(([first, rows]) => h("li", {}, severity(first.severity),
-          h("button", { class: "link", onclick: () => show(first.category === "visibility" ? "Visibility" : "Exposure", { text: first.title }) }, first.title),
-          h("span", { class: "muted" }, rows.length)))) : h("p", { class: "muted" }, "No critical or high findings in what this scan could see.")),
-      h("section", { class: "panel" }, h("h2", {}, "Logs and detection"),
-        h("ul", { class: "list" }, SOURCES.map((source) => {
-          const needed = places.filter((c) => c.source === source && c.status !== "n/a");
-          const on = needed.filter((c) => c.status === "on").length;
-          const unknown = needed.filter((c) => c.status === "unknown").length;
-          const blocked = needed.filter((c) => c.status === "blocked").length;
-          const status = !needed.length ? "n/a" : on === needed.length ? "on" : blocked === needed.length ? "blocked" : unknown === needed.length ? "unknown" : on || needed.some((c) => c.status === "partial") ? "partial" : "off";
-          return h("li", {}, h("span", { class: "tag" }, mark(status), MARKS[status][1]),
-            h("button", { class: "link", onclick: () => show("Visibility") }, source),
-            h("span", { class: "muted" }, needed.length ? `on in ${on} of ${needed.length}${unknown ? `, ${unknown} unknown` : ""}${blocked ? `, ${blocked} blocked` : ""}` : ""));
-        })),
-        h("p", { class: "hint" }, "Counted once for each account and region.")),
-      h("section", { class: "panel" }, h("h2", {}, "Assets by type"),
-        h("div", { class: "bars" }, byType.slice(0, 12).flatMap(([type, n]) => {
-          const bar = h("div", { class: "bar", title: `${title(type)}: ${n.toLocaleString()}` });
-          bar.style.width = `${(n / most) * 100}%`;
-          return [h("button", { class: "link", onclick: () => show("Assets", { type }) }, title(type)), h("div", {}, bar), h("span", { class: "value" }, n.toLocaleString())];
-        })),
-        rest > 0 && h("p", { class: "hint" }, `${count(rest, "more type")} under Assets.`))),
-  ];
 }
 
 function table(headings, rows, more = 0) {

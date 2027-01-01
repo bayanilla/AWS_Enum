@@ -39,6 +39,7 @@ def test_page_and_setup(client):
     assert page.status_code == 200
     assert "default-src 'self'" in page.headers["Content-Security-Policy"]
     assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/overview.js").status_code == 200
     assert "us-east-1" in client.get("/api/setup").json["regions"]
     assert client.get("/api/setup").json["version"]
 
