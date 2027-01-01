@@ -46,8 +46,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 .menu .who { display: block; overflow-wrap: anywhere; }
 .field { display: block; margin-top: 12px; }
 .field select, .field textarea { display: block; width: 100%; margin-top: 4px; }
-#pasted { -webkit-text-security: disc; font: 12px ui-monospace, monospace; resize: vertical; }
-#sso, #paste-box { margin-top: 14px; }
+#pasted { display: block; width: 100%; margin-top: 6px; -webkit-text-security: disc; font: 12px ui-monospace, monospace; resize: vertical; }
+#sso { margin-top: 14px; }
 #sso-status { white-space: pre-wrap; overflow-wrap: anywhere; }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 0 0 8px; }
 .empty { max-width: 560px; margin: 12vh auto; padding: 0 20px; }
@@ -120,3 +120,23 @@ button:disabled {
   opacity: 0.55;
   cursor: default;
 }
+
+.help { width: min(680px, calc(100vw - 32px)); }
+.help details { border-top: 1px solid var(--line); padding: 12px 0; }
+.help summary { font-weight: 600; cursor: pointer; }
+.help h3 { margin: 20px 0 4px; font-size: 15px; }
+.help ol, .way ol { margin: 8px 0; padding-left: 24px; }
+.help li, .way li { margin: 6px 0; }
+.help dt { font-weight: 600; margin-top: 12px; }
+.help dd { margin: 2px 0 0; }
+.command { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+.command code { flex: 1; overflow-x: auto; white-space: nowrap; border: 1px solid var(--line); border-radius: var(--radius); padding: 7px 10px; }
+.ways label { display: flex; gap: 10px; align-items: start; padding: 8px; border-radius: var(--radius); cursor: pointer; }
+.ways label:hover { background: var(--hover); }
+.ways label:has(:checked) { background: var(--selected); }
+.ways input { margin: 4px 0 0; }
+.way { margin-top: 16px; }
+#credentials-dialog { width: min(600px, calc(100vw - 32px)); }
+.success { font-size: 16px; }
+.footer { align-items: center; border-top: 1px solid var(--line); padding-top: 14px; }
+.footer .link { margin-right: auto; }

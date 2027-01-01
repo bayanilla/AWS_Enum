@@ -37,6 +37,10 @@ class ScanError(Exception):
     """A problem the person can fix, worded for them."""
 
 
+class NotConnected(ScanError):
+    """There are no credentials at all, which is where everyone starts."""
+
+
 @dataclass
 class Options:
     profile: str = ""
@@ -81,8 +85,8 @@ def identify(session) -> dict:
     try:
         return session.client("sts", region_name=region, config=CLIENT_CONFIG).get_caller_identity()
     except NoCredentialsError as error:
-        raise ScanError(
-            "No AWS credentials were found. Run `aws configure sso` or `aws configure` first."
+        raise NotConnected(
+            "No AWS credentials were found. Run `aws login` or `aws configure sso` first, or see Help in the page."
         ) from error
     except (ClientError, BotoCoreError) as error:
         raise ScanError(

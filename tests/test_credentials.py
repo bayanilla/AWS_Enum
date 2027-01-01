@@ -1,8 +1,10 @@
+import hashlib
 import json
 import stat
 import time
 
 import pytest
+from botocore.exceptions import NoCredentialsError
 
 from aws_enum import credentials, scanner, server
 from aws_enum.credentials import Credentials, parse, sso_profile
@@ -101,6 +103,15 @@ def test_unknown_profile_is_refused(client):
     assert client.get("/api/credentials").json["profile"] == ""
 
 
+def test_having_no_credentials_yet_is_not_an_error(client, monkeypatch):
+    def none(*args, **kwargs):
+        raise NoCredentialsError()
+
+    monkeypatch.setattr("botocore.signers.RequestSigner.sign", none)
+    response = client.get("/api/identity")
+    assert (response.status_code, response.json) == (200, {"account": ""})
+
+
 def test_login_runs_the_aws_cli_for_the_sso_profile(tmp_path, monkeypatch):
     fake = tmp_path / "aws"
     fake.write_text('#!/bin/sh\necho "called with $*"\n')
@@ -124,3 +135,27 @@ def test_login_needs_a_single_sign_on_profile_and_the_cli(monkeypatch):
     monkeypatch.setattr(credentials.shutil, "which", lambda name: None)
     with pytest.raises(scanner.ScanError, match="not installed"):
         Credentials().login()
+
+
+def test_a_profile_made_by_aws_login_works(tmp_path, monkeypatch):
+    """botocore reads these only when its optional CRT package is installed."""
+    name = "arn:aws:iam::111111111111:user/analyst"
+    config = tmp_path / "config"
+    config.write_text(f"[profile console]\nlogin_session = {name}\nregion = us-east-1\n")
+    for variable in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    monkeypatch.setenv("AWS_LOGIN_CACHE_DIRECTORY", str(tmp_path))
+    token = {
+        "accessKeyId": KEY,
+        "secretAccessKey": SECRET,
+        "sessionToken": TOKEN,
+        "accountId": "111111111111",
+        "expiresAt": "2999-01-01T00:00:00Z",
+    }
+    saved = {"accessToken": token, "clientId": "x", "refreshToken": "x", "dpopKey": "x"}
+    (tmp_path / f"{hashlib.sha256(name.encode()).hexdigest()}.json").write_text(json.dumps(saved))
+
+    found = scanner.open_session("console").get_credentials().get_frozen_credentials()
+
+    assert (found.access_key, found.token) == (KEY, TOKEN)

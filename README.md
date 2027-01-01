@@ -32,12 +32,15 @@ aws-enum ui --demo
 
 ## Scan a real account
 
-1. Sign in the way you already do for the AWS CLI, for example `aws sso login --profile my-profile`.
-2. Run `./start.sh`. It opens the page, or prints the address to open.
-3. Open the gear at the top right and choose **Credentials**. Pick your profile, and check that the account and role shown are the ones you mean. If the profile uses single sign-on, you can sign in from there too.
-4. Choose **New scan**.
+1. Run `./start.sh`. It opens the page, or prints the address to open.
+2. Open the gear at the top right and choose **Credentials**.
+3. Choose how you sign in to AWS, and follow the steps shown:
+   - **Access portal:** paste the keys that the portal gives you. Only temporary keys are accepted. They are kept in memory only, and are gone when `aws-enum` stops.
+   - **AWS Console:** run `aws login --profile aws-enum`, which needs the AWS CLI 2.32 or later.
+   - **A saved AWS profile:** pick any profile on this computer. If it uses single sign-on, you can sign in from there too.
+4. Check that the account shown is the one you mean, and choose **Continue to scan**.
 
-If you cannot use a profile, **Credentials** also has a box for temporary credentials, such as the block that the AWS access portal gives you. It refuses long-lived keys, keeps the credentials in memory only, and loses them when `aws-enum` stops.
+**Help** in the gear menu has a click-by-click guide to connecting, scanning and reading the results.
 
 To scan an **organization**, sign in to a delegated administrator account, such as your security account. It needs permission to list the organization's accounts. The management account also works, but AWS [recommends using it only for tasks that need it](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_best-practices_mgmt-acct.html). Enter the name of a role that exists in every member account and that your profile can assume. Accounts where the role is missing are listed under **Gaps**, and the scan carries on.
 

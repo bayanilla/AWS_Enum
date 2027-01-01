@@ -23,6 +23,7 @@
   <fieldset id="theme-choices"><legend>Theme</legend></fieldset>
   <hr>
   <button id="credentials-open">Credentials<span class="hint who" id="menu-who"></span></button>
+  <button id="help-open">Help</button>
   <button id="about-open">About AWS Enum</button>
 </div>
 
@@ -43,6 +44,7 @@
   <h2>No scans yet</h2>
   <p>A scan lists what is in an AWS account or organization, what the internet can reach, and which logs an incident responder would have. It only reads. It cannot change anything in AWS.</p>
   <button id="first-scan" class="primary">Start a scan</button>
+  <p><button class="link" data-help="help-credentials">Step-by-step guide</button></p>
 </main>
 
 <dialog id="scan-dialog">
@@ -74,25 +76,145 @@
 </dialog>
 
 <dialog id="credentials-dialog" aria-labelledby="credentials-title">
-  <h2 id="credentials-title">Credentials</h2>
-  <p class="identity" id="active" aria-live="polite"></p>
-  <label class="field">AWS profile <select id="profile"></select></label>
-  <p class="hint">Profiles come from your AWS configuration on this computer. This is the recommended way.</p>
-  <div id="sso" hidden>
-    <button id="sso-login">Sign in with single sign-on</button>
-    <p class="hint" id="sso-status" aria-live="polite"></p>
+  <h2 id="credentials-title">Connect to AWS</h2>
+  <p id="checking">Checking your connection…</p>
+  <div id="connected" hidden>
+    <p class="success"><span class="mark on">✓</span> <strong>Connected</strong></p>
+    <dl class="facts"><dt>Account</dt><dd id="connected-account"></dd><dt>Signed in as</dt><dd id="connected-as"></dd></dl>
+    <div id="connected-advice"></div>
+    <p><button type="button" id="switch" class="link">Use a different account</button></p>
   </div>
-  <details id="paste-box">
-    <summary>Paste temporary credentials instead</summary>
-    <form id="paste-form">
-      <label class="field">Block copied from the AWS access portal
-        <textarea id="pasted" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></label>
-      <p class="hint">Use this only if you cannot use a profile. Long-lived keys are refused. The credentials stay in memory and are gone when aws-enum stops.</p>
-      <div class="actions"><button type="submit">Use these</button></div>
+  <div id="connect" hidden>
+    <p>AWS Enum needs your sign-in to read your account. It cannot change anything there.</p>
+    <fieldset class="ways">
+      <legend>How do you sign in to AWS?</legend>
+      <label><input type="radio" name="way" value="portal"><span><b>Access portal</b><br>A company page where you pick an account, often ending in awsapps.com/start</span></label>
+      <label><input type="radio" name="way" value="console"><span><b>AWS Console</b><br>The AWS website, with a user name or email and a password</span></label>
+      <label id="way-profile"><input type="radio" name="way" value="profile"><span><b>A saved AWS profile</b><br>A sign-in the AWS command line already has on this computer</span></label>
+    </fieldset>
+
+    <form class="way" data-way="portal" id="paste-form" hidden>
+      <ol>
+        <li>Open your access portal and click the account you want to scan.</li>
+        <li>Next to a role with read access, click <b>Access keys</b>.</li>
+        <li>Under <b>Option 1</b>, click the block to copy all of it.</li>
+        <li><label for="pasted">Paste it here:</label>
+          <textarea id="pasted" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></li>
+      </ol>
+      <p>These keys expire by themselves after a few hours. AWS Enum keeps them in memory only and never saves them.</p>
+      <div class="actions"><button type="submit" class="primary">Connect</button></div>
     </form>
-  </details>
+
+    <form class="way" data-way="console" id="console-form" hidden>
+      <ol>
+        <li>Install the <a href="https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" target="_blank" rel="noopener noreferrer">AWS CLI</a>, version 2.32 or later, if you do not have it.</li>
+        <li>Open a second terminal and run this. If it asks for a Region, press Enter.
+          <div class="command"><code>aws login --profile aws-enum</code><button type="button">Copy</button></div></li>
+        <li>Finish signing in in the browser window that opens.</li>
+        <li>Come back here and click <b>Connect</b>.</li>
+      </ol>
+      <div class="actions"><button type="submit" class="primary">Connect</button></div>
+    </form>
+
+    <form class="way" data-way="profile" id="profile-form" hidden>
+      <label class="field">Profile <select id="profile"></select></label>
+      <div id="sso" hidden>
+        <p>This profile uses single sign-on. If you are not signed in yet, sign in first.</p>
+        <button type="button" id="sso-login">Sign in with single sign-on</button>
+        <p id="sso-status" aria-live="polite"></p>
+      </div>
+      <div class="actions"><button type="submit" class="primary">Connect</button></div>
+    </form>
+  </div>
   <p class="error" id="credentials-error" role="alert"></p>
-  <div class="actions"><button id="forget" hidden>Forget pasted credentials</button><button id="credentials-close" class="primary">Done</button></div>
+  <div class="actions footer">
+    <button type="button" class="link" data-help="help-credentials">Help</button>
+    <button type="button" id="forget" hidden>Forget pasted keys</button>
+    <button type="button" id="credentials-close">Close</button>
+    <button type="button" id="connected-scan" class="primary" hidden>Continue to scan</button>
+  </div>
+</dialog>
+
+<dialog id="help-dialog" class="help" aria-labelledby="help-title">
+  <h2 id="help-title">Help</h2>
+  <details id="help-credentials" name="help" open>
+    <summary>1. Provide your AWS credentials</summary>
+    <p>Click the gear at the top right, then <b>Credentials</b>. Then pick the way you sign in to AWS.</p>
+
+    <h3>Access portal</h3>
+    <p>Use this if your company gave you an address such as <code>https://your-company.awsapps.com/start</code>.</p>
+    <ol>
+      <li>Click <b>Access portal</b>.</li>
+      <li>In another browser tab, open your access portal and sign in.</li>
+      <li>On the <b>Accounts</b> tab, click the account you want to scan.</li>
+      <li>Next to a role with read access, click <b>Access keys</b>.</li>
+      <li>Under <b>Option 1</b>, click the block to copy all of it.</li>
+      <li>Come back to this page, paste the block into the box, and click <b>Connect</b>.</li>
+      <li>Check that the account is the one you mean, then click <b>Continue to scan</b>.</li>
+    </ol>
+
+    <h3>AWS Console</h3>
+    <p>Use this if you sign in on the AWS website with a user name or email and a password.</p>
+    <ol>
+      <li>Click <b>AWS Console</b>.</li>
+      <li>Install the <a href="https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" target="_blank" rel="noopener noreferrer">AWS CLI</a>, version 2.32 or later, if you do not have it.</li>
+      <li>Open a second terminal, because AWS Enum is using the first one. In VS Code, click <b>Terminal</b>, then <b>New Terminal</b>.</li>
+      <li>Run this command. If it asks for a Region, press Enter to accept the one it suggests.
+        <div class="command"><code>aws login --profile aws-enum</code><button type="button">Copy</button></div></li>
+      <li>Finish signing in in the browser window that opens.</li>
+      <li>Come back to this page and click <b>Connect</b>.</li>
+      <li>Check that the account is the one you mean, then click <b>Continue to scan</b>.</li>
+    </ol>
+    <p>If AWS refuses the sign-in, ask your administrator to attach the SignInLocalDevelopmentAccess policy to your user or role. Avoid signing in as the root user. The sign-in lasts up to 12 hours. After that, run the command again.</p>
+
+    <h3>A saved AWS profile</h3>
+    <p>This choice appears when the AWS command line is already set up on this computer. A profile is a sign-in that it has saved under a name.</p>
+    <ol>
+      <li>Click <b>A saved AWS profile</b> and choose the profile.</li>
+      <li>If <b>Sign in with single sign-on</b> appears and you are not signed in, click it and finish in the browser.</li>
+      <li>Click <b>Connect</b>.</li>
+      <li>Check that the account is the one you mean, then click <b>Continue to scan</b>.</li>
+    </ol>
+  </details>
+
+  <details id="help-scan" name="help">
+    <summary>2. Run a scan</summary>
+    <ol>
+      <li>Click <b>New scan</b> at the top right.</li>
+      <li>Check that the account shown is the one you mean.</li>
+      <li>Choose <b>This account only</b>. For a whole organization, choose <b>Every account in the organization</b> and enter the name of a role that exists in each account.</li>
+      <li>Leave <b>Regions</b> empty to scan every enabled region, or list a few for a faster scan.</li>
+      <li>Click <b>Start scan</b>. The bar at the top shows progress, and <b>Stop</b> ends the scan early.</li>
+    </ol>
+    <p>Your role needs read access. The AWS managed SecurityAudit policy covers most of it. For the exact list, open <b>Permissions this tool needs</b> in the New scan box and click <b>Copy policy</b>.</p>
+  </details>
+
+  <details id="help-results" name="help">
+    <summary>3. Read the results</summary>
+    <ol>
+      <li><b>Overview</b> sums up the scan. Start here.</li>
+      <li><b>Exposure</b> lists what the internet or outside accounts can reach, and risky identities. Click a finding to see why it matters.</li>
+      <li><b>Visibility</b> shows which logs and detection tools are on in each account and region.</li>
+      <li><b>Assets</b> lists everything found. Search by name, address, tag or ID, and click a row for its details.</li>
+      <li><b>Gaps</b> lists what the scan could not read. Check it before you rely on a clean result.</li>
+    </ol>
+    <p>To open an earlier scan, use the <b>Scan</b> list at the top left.</p>
+  </details>
+
+  <details id="help-trouble" name="help">
+    <summary>If something goes wrong</summary>
+    <dl>
+      <dt>No AWS credentials were found in that text</dt>
+      <dd>The box needs the whole block: the access key ID, the secret access key and the session token. Copy it again from the access portal.</dd>
+      <dt>These are long-lived keys, or the session token is missing</dt>
+      <dd>Long-lived keys start with AKIA and work until someone deletes them, so AWS Enum refuses them in the box. Use keys from the access portal, or the <b>AWS Console</b> way.</dd>
+      <dt>AWS did not accept these credentials</dt>
+      <dd>They have probably expired. Get a new block from the access portal, or sign in again.</dd>
+      <dt>A lot shows as unknown</dt>
+      <dd>Your role is missing permissions. <b>Gaps</b> shows what was refused.</dd>
+    </dl>
+  </details>
+  <form method="dialog" class="actions"><button class="primary">Close</button></form>
 </dialog>
 
 <dialog id="about-dialog" aria-labelledby="about-title">
