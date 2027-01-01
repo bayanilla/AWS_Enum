@@ -55,7 +55,7 @@ The gear at the top right has the themes, which are the same seven as in Cyber T
 
 ## Permissions
 
-To have AWS enforce read-only access as well, create a role with the AWS managed SecurityAudit policy and use it through your sign-in. **Help** in the gear menu has the steps.
+To have AWS enforce read-only access as well, create a role with the AWS managed SecurityAudit and AWSResourceExplorerReadOnlyAccess policies and use it through your sign-in. **Help** in the gear menu has the steps.
 
 `aws-enum policy` prints an IAM policy with exactly the actions the tool uses. To scan an organization, the starting profile also needs `sts:AssumeRole` on the member role, and each member role must trust the account you start from.
 

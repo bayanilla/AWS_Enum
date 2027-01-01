@@ -214,7 +214,7 @@
       <li>In the AWS Console, search for <b>IAM</b> and open it.</li>
       <li>Click <b>Roles</b>, then <b>Create role</b>.</li>
       <li>Choose <b>AWS account</b>, leave <b>This account</b> selected, and click <b>Next</b>.</li>
-      <li>Search for <b>SecurityAudit</b>, tick the policy with exactly that name, and click <b>Next</b>.</li>
+      <li>Search for <b>SecurityAudit</b> and tick the policy with exactly that name. Then search for <b>AWSResourceExplorerReadOnlyAccess</b>, tick it too, and click <b>Next</b>.</li>
       <li>Enter <b>AWSEnumReadOnly</b> as the role name and click <b>Create role</b>.</li>
     </ol>
 
@@ -248,8 +248,10 @@
       <dd>They have probably expired. Get a new block from the access portal, or sign in again.</dd>
       <dt>AWS Enum has stopped</dt>
       <dd>The terminal where it was running was closed or interrupted. Run <code>./start.sh</code> there again and use the new page that opens.</dd>
-      <dt>Your organization blocks some regions</dt>
+      <dt>Some regions are closed to this account</dt>
       <dd>Newer AWS accounts work in one home Region only, so this is normal. The scan covers the home Region and account-wide services.</dd>
+      <dt>A service shows as blocked</dt>
+      <dd>A policy above your account denies it. New AWS accounts do not include every service. GuardDuty and Security Hub, for example, need <a href="https://docs.aws.amazon.com/accounts/latest/reference/activate-advanced-features.html" target="_blank" rel="noopener noreferrer">advanced AWS features</a>. Read that page first: turning them on cannot be undone and removes any spend limit.</dd>
       <dt>A lot shows as unknown</dt>
       <dd>Your role is missing permissions. <b>Gaps</b> shows what was refused.</dd>
     </dl>

@@ -22,7 +22,7 @@ from botocore.exceptions import (
 from .analyze import analyze
 from .collect_global import GLOBAL
 from .collect_regional import REGIONAL, SOURCES, explored_resources, tagged_resources
-from .context import CLIENT_CONFIG, Context, blocked_by_organization, classify
+from .context import CLIENT_CONFIG, Context, classify
 from .model import Account, Check, Gap, Scan
 from .permissions import guard
 
@@ -222,8 +222,8 @@ def _assume(session, account: str, partition: str, home: str, options: Options):
 def _enabled_regions(session, partition: str, home: str) -> tuple[str, list[str], ClientError | None]:
     """A region that answers, and the account's enabled regions.
 
-    Newer AWS accounts are limited to one home region, which can be any region, so a refusal by an
-    organization policy means asking the next one. Any other refusal would be the same everywhere.
+    Newer AWS accounts are limited to one home region, which can be any region, so a refusal means asking
+    the next one.
     """
     first = session.region_name or home
     refusal = None
@@ -233,8 +233,6 @@ def _enabled_regions(session, partition: str, home: str) -> tuple[str, list[str]
             return region, sorted(r["RegionName"] for r in found["Regions"]), None
         except ClientError as error:
             refusal = refusal or error
-            if not blocked_by_organization(str(error)):
-                break
     return first, [], refusal
 
 

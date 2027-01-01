@@ -18,7 +18,7 @@ const TABS = ["Overview", "Assets", "Exposure", "Visibility", "Gaps"];
 const SOURCES = ["CloudTrail", "GuardDuty", "Config", "Security Hub", "Access Analyzer", "VPC flow logs", "Host access"];
 const SEVERITIES = ["critical", "high", "medium", "low"];
 const PAGE = 200;
-const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
+const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
 let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
 let filters = { text: "", account: "", region: "", type: "", severity: "", public: false };
@@ -213,10 +213,11 @@ function overview() {
           const needed = places.filter((c) => c.source === source && c.status !== "n/a");
           const on = needed.filter((c) => c.status === "on").length;
           const unknown = needed.filter((c) => c.status === "unknown").length;
-          const status = !needed.length ? "n/a" : on === needed.length ? "on" : unknown === needed.length ? "unknown" : on || needed.some((c) => c.status === "partial") ? "partial" : "off";
+          const blocked = needed.filter((c) => c.status === "blocked").length;
+          const status = !needed.length ? "n/a" : on === needed.length ? "on" : blocked === needed.length ? "blocked" : unknown === needed.length ? "unknown" : on || needed.some((c) => c.status === "partial") ? "partial" : "off";
           return h("li", {}, h("span", { class: "tag" }, mark(status), MARKS[status][1]),
             h("button", { class: "link", onclick: () => show("Visibility") }, source),
-            h("span", { class: "muted" }, needed.length ? `on in ${on} of ${needed.length}${unknown ? `, ${unknown} unknown` : ""}` : ""));
+            h("span", { class: "muted" }, needed.length ? `on in ${on} of ${needed.length}${unknown ? `, ${unknown} unknown` : ""}${blocked ? `, ${blocked} blocked` : ""}` : ""));
         })),
         h("p", { class: "hint" }, "Counted once for each account and region.")),
       h("section", { class: "panel" }, h("h2", {}, "Assets by type"),
@@ -315,7 +316,7 @@ function gaps() {
   return [
     ...(notices.length ? [h("h2", {}, "How this scan was run"), ...notices.map((text) => h("p", { class: "advice" }, text))] : []),
     h("h2", {}, "Accounts"),
-    table(["Account", "Result", "Regions", "Note"], accounts.map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, states[a.status]), h("td", {}, a.regions.length), h("td", {}, a.message || (a.blocked?.length ? `Your organization blocks ${count(a.blocked.length, "more region")}` : ""))))),
+    table(["Account", "Result", "Regions", "Note"], accounts.map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, states[a.status]), h("td", {}, a.regions.length), h("td", {}, a.message || (a.blocked?.length ? `${count(a.blocked.length, "more region")} closed to this account` : ""))))),
     h("h2", {}, "What the scan could not see"),
     list.length ? table(["What", "Account", "Region", "Why", "Times", "AWS said"], list.map((g) => h("tr", {},
       h("td", {}, g.what), h("td", {}, names[g.account] || g.account), h("td", { class: "fixed" }, g.region), h("td", { class: "fixed" }, reasons[g.reason]), h("td", {}, g.count), h("td", { class: "muted" }, g.message))))
