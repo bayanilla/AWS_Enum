@@ -1,0 +1,48 @@
+/* The themes of Cyber Terrain Scout, with the same names, order and colors (THEMES and CSS in its cts/report.py,
+   severity colors from its cts/static/explorer.css). Everything else in app.css uses these roles. */
+:root, [data-theme="graphite"] {
+  color-scheme: dark;
+  --page: #111214; --surface: #17181b; --ink: #e6e6e3; --muted: #a0a19d; --line: #2b2d31; --head: #1b1c20; --bar: #0c0d0e;
+  --accent: #45b0c2; --accent-hi: #62c1d1; --accent-ink: #0c0d0e; --selected: #16292e;
+  --control: #1e2024; --control-line: #3a3c41; --control-line-hi: #505358; --hover: #24262a; --radius: 4px;
+  --critical: #e5534b; --serious: #d98845; --warning: #c9a544; --neutral: #8e8f8b; --good: #0aac23; --on-status: #101010;
+}
+[data-theme="dark"] {
+  --page: #020617; --surface: #0f172a; --ink: #f1f5f9; --muted: #cbd5e1; --line: #334155; --head: #1e293b; --bar: #020617;
+  --accent: #22d3ee; --accent-hi: #67e8f9; --accent-ink: #082f49; --selected: #1e293b;
+  --control: #0f172a; --control-line: #334155; --control-line-hi: #22d3ee; --hover: #1e293b; --radius: 10px;
+  --critical: #ff3b5c; --serious: #ff8a3d; --warning: #ffd23f; --neutral: #8da2b5;
+}
+[data-theme="amphibious"] {
+  --page: #0f1729; --surface: #1b2a47; --ink: #f2ede1; --muted: #c8c0af; --line: #3a4a6b; --head: #1f3052; --bar: #0f1729;
+  --accent: #ffc72c; --accent-hi: #ffdc70; --accent-ink: #0f1729; --selected: #2c3a52;
+  --control: #26375a; --control-line: #526484; --control-line-hi: #7186a8; --hover: #34466a; --radius: 3px;
+}
+[data-theme="olive-drab"] {
+  --page: #14160f; --surface: #1a1d14; --ink: #e8e7dc; --muted: #a5a794; --line: #33382a; --head: #1f2218; --bar: #0f110b;
+  --accent: #c2b56e; --accent-hi: #d4c98a; --accent-ink: #14160f; --selected: #2e2d1a;
+  --control: #23271b; --control-line: #454b38; --control-line-hi: #5c6349; --hover: #2a2e20;
+}
+[data-theme="matrix"] {
+  --page: #0a0f0b; --surface: #0f1611; --ink: #cfe8d6; --muted: #86a892; --line: #1f2e23; --head: #131c15; --bar: #070b08;
+  --accent: #4ccf7a; --accent-hi: #6fdd95; --accent-ink: #06110a; --selected: #11301d;
+  --control: #16211a; --control-line: #2c4233; --control-line-hi: #3d5c47; --hover: #1a271e;
+}
+[data-theme="high-contrast"] {
+  --page: #000000; --surface: #000000; --ink: #ffffff; --muted: #e0e0e0; --line: #7a7a7a; --head: #0d0d0d; --bar: #000000;
+  --accent: #fde047; --accent-hi: #fff27a; --accent-ink: #000000; --selected: #333000;
+  --control: #000000; --control-line: #ffffff; --control-line-hi: #fde047; --hover: #1a1a1a; --radius: 0;
+  --critical: #ff5c5c; --serious: #ffa040; --warning: #fde047; --neutral: #e0e0e0;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --page: #f7f7f5; --surface: #ffffff; --ink: #1b1c1e; --muted: #5c5e62; --line: #e2e2de; --head: #f0f0ed; --bar: #ffffff;
+  --accent: #0f6f80; --accent-hi: #0b5a68; --accent-ink: #ffffff; --selected: #e3f1f3;
+  --control: #ffffff; --control-line: #c9c9c4; --control-line-hi: #a3a39e; --hover: #ecece8;
+  --critical: #da3737; --serious: #d9620f; --warning: #b98500; --neutral: #a6a8ab;
+}
+[data-theme="dark"] body { background: linear-gradient(#020617dd, #020617dd), url("signal_traces.svg") center / cover fixed; }
+[data-theme="amphibious"] header { border-bottom: 3px solid #ba0c2f; }
+[data-theme="matrix"] body { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+[data-theme="high-contrast"] .link { text-decoration: underline; }
+[data-theme="high-contrast"] th { color: var(--ink); }

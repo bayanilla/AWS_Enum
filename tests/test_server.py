@@ -1,3 +1,4 @@
+import re
 import stat
 import time
 
@@ -37,6 +38,16 @@ def test_page_and_setup(client):
     assert "default-src 'self'" in page.headers["Content-Security-Policy"]
     assert client.get("/static/app.js").status_code == 200
     assert "us-east-1" in client.get("/api/setup").json["regions"]
+    assert client.get("/api/setup").json["version"]
+
+
+def test_every_theme_in_the_menu_has_colors(client):
+    offered = re.findall(r'\["([a-z-]+)", "', client.get("/static/theme.js").text)
+    css = client.get("/static/themes.css").text
+    assert offered[0] == "graphite"  # the default, as in Cyber Terrain Scout
+    assert len(offered) == 7
+    assert all(f'[data-theme="{name}"] {{\n' in css for name in offered)
+    assert client.get("/static/signal_traces.svg").status_code == 200
 
 
 def test_scan_from_start_to_export(client, tmp_path):

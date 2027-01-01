@@ -13,7 +13,7 @@ import threading
 import boto3
 from flask import Flask, Response, abort, jsonify, redirect, request, send_from_directory
 
-from . import scanner
+from . import __version__, scanner
 from .permissions import iam_policy
 from .store import Store, to_csv
 
@@ -68,7 +68,14 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
     def setup():
         profiles = [] if demo else boto3.Session().available_profiles
         regions = boto3.Session().get_available_regions("ec2")
-        return jsonify(profiles=profiles, regions=regions, demo=demo, policy=iam_policy())
+        return jsonify(
+            profiles=profiles,
+            regions=regions,
+            demo=demo,
+            policy=iam_policy(),
+            version=__version__,
+            folder=str(store.folder),
+        )
 
     @app.post("/api/identity")
     def identity():

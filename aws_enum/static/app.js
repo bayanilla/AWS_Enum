@@ -49,6 +49,8 @@ async function start() {
   const profiles = setup.demo ? ["Demo organization"] : ["Default credentials", ...setup.profiles];
   $("scan-form").profile.append(...profiles.map((p, i) => h("option", { value: i ? p : "" }, p)));
   $("region-list").append(...setup.regions.map((r) => h("option", { value: r })));
+  $("version").textContent = setup.version;
+  $("folder").textContent = setup.folder;
   $("policy").textContent = JSON.stringify(setup.policy, null, 2);
   if (setup.demo) {
     banner("Demo: this is a simulated organization, not a real AWS account. Some gaps are limits of the simulator.");
@@ -328,6 +330,24 @@ function details(asset) {
     h("h2", {}, "Tags"), tags.length ? facts(tags) : h("p", { class: "muted" }, "No tags."));
   $("asset-dialog").showModal();
 }
+
+// --- Gear menu -----------------------------------------------------------------------------------
+
+$("theme-choices").append(...THEMES.map(([id, name]) => h("label", {},
+  h("input", { type: "radio", name: "theme", value: id, checked: document.documentElement.dataset.theme === id, onchange: () => {
+    setTheme(id);
+    try { localStorage.setItem("aws-enum-theme", id); } catch { /* storage is blocked, so the choice lasts until reload */ }
+  } }), name, h("span", { class: "swatch", "data-theme": id }))));
+$("menu").addEventListener("beforetoggle", (event) => {
+  if (event.newState !== "open") return;
+  const box = $("gear").getBoundingClientRect();
+  $("menu").style.top = `${box.bottom + 6}px`;
+  $("menu").style.right = `${document.documentElement.clientWidth - box.right}px`;
+});
+$("about-open").onclick = () => {
+  $("menu").hidePopover();
+  $("about-dialog").showModal();
+};
 
 // --- New scan ------------------------------------------------------------------------------------
 
