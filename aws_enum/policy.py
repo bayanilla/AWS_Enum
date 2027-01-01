@@ -61,11 +61,26 @@ def is_open_cidr(cidr: str) -> bool:
     return network.prefixlen <= (7 if network.version == 4 else 16)
 
 
+def is_wide_cidr(cidr: str) -> bool:
+    """True for public ranges too large to belong to one office or partner, though not the whole internet."""
+    try:
+        network = ipaddress.ip_network(cidr, strict=False)
+    except ValueError:
+        return False
+    if is_open_cidr(cidr) or not network.is_global:
+        return False
+    return network.prefixlen <= (16 if network.version == 4 else 32)
+
+
 def _conditions(statement: dict):
-    """Yield (operator, key, values), lowercased, without set-operator prefixes."""
+    """Yield (operator, key, values), lowercased. "ForAllValues:" stays, because it also matches a missing key."""
     for operator, block in (statement.get("Condition") or {}).items():
         for key, values in block.items():
-            yield operator.lower().split(":")[-1], key.lower(), [str(v) for v in as_list(values)]
+            yield (
+                operator.lower().removeprefix("foranyvalue:"),
+                key.lower(),
+                [str(v) for v in as_list(values)],
+            )
 
 
 def is_restricted(statement: dict) -> bool:
@@ -77,9 +92,23 @@ def is_restricted(statement: dict) -> bool:
         if key == "aws:sourceip":
             if not any(is_open_cidr(v) for v in values):
                 return True
-        elif not any(set(v) <= {"*"} or re.match(r"^arn:[^:]*:[^:]*:[^:]*:\*", v) for v in values):
+        elif all(_names_someone(v) for v in values):
             return True
     return False
+
+
+def _names_someone(value: str) -> bool:
+    """False when wildcards leave open which account, organization or resource a condition value means."""
+    wild = re.compile(r"[*?]")
+    if value.startswith("arn:"):
+        parts = value.split(":", 5)
+        if len(parts) < 6:
+            return not wild.search(value)
+        account, resource = parts[4], parts[5]
+        return not wild.search(account) if account else not wild.match(resource)  # S3 ARNs have no account
+    # IDs can be followed by a path or a session name, where a wildcard is fine.
+    start = re.split(r"[/:]", value)[0]
+    return bool(start and not wild.search(start)) or bool(re.search(r"(?<!\d)\d{12}(?!\d)", value))
 
 
 def has_wildcard_principal(statement: dict) -> bool:
@@ -128,7 +157,8 @@ def unscoped_github_trust(document) -> bool:
         subjects = [
             v
             for operator, key, values in _conditions(statement)
-            if key == "token.actions.githubusercontent.com:sub" and operator in _POSITIVE_OPERATORS
+            if key == "token.actions.githubusercontent.com:sub"
+            and operator.removeprefix("forallvalues:") in _POSITIVE_OPERATORS  # GitHub always sends this key
             for v in values
         ]
         if not subjects or any(re.match(r"^(\*|repo:\*)", v) for v in subjects):

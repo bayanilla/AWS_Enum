@@ -170,12 +170,17 @@ class Context:
             )
         )
 
-    def check(self, source: str, status: str, note: str = "") -> None:
-        self.scan.add(Check(self.account, self.region, source, status, note))
+    def check(self, source: str, status: str, note: str = "", failing: bool = False) -> None:
+        self.scan.add(Check(self.account, self.region, source, status, note, failing))
 
-    def check_policy(self, asset: Asset, document, severity: str = "high") -> bool:
-        """Report a resource policy that is open to everyone or shared with an unknown account."""
+    def check_policy(self, asset: Asset, document, severity: str = "high", known: bool = True) -> bool:
+        """Report a resource policy that is open to everyone or shared with an unknown account.
+
+        `known` is False when some of the policy could not be read, so finding nothing proves nothing.
+        """
         open_statements = policy.public_statements(document)
+        if not known and not asset.public:
+            asset.public = None
         if open_statements:
             asset.public = True
             allowed = ", ".join(policy.actions(open_statements)[:6])

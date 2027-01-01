@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
 import secrets
@@ -13,7 +14,6 @@ import boto3
 from botocore.exceptions import (
     BotoCoreError,
     ClientError,
-    ConnectTimeoutError,
     EndpointConnectionError,
     NoCredentialsError,
     ProfileNotFound,
@@ -28,6 +28,7 @@ from .permissions import guard
 
 log = logging.getLogger(__name__)
 WORKERS = 24
+ALL_SOURCES = (*SOURCES, "VPC flow logs", "Host access")
 _ROLE = re.compile(r"[\w+=,.@/-]{1,512}")
 _REGION = re.compile(r"[a-z]{2,}(-[a-z]+)+-\d+")
 _HOME = {"aws-us-gov": "us-gov-west-1", "aws-cn": "cn-north-1"}
@@ -57,6 +58,21 @@ class Options:
         for region in self.regions:
             if not _REGION.fullmatch(region):
                 raise ScanError(f"{region!r} is not a region name.")
+        _check_regions(self.regions, boto3.Session().get_available_partitions())
+
+
+def _check_regions(regions: list[str], partitions: list[str]) -> None:
+    """A mistyped region has no address to connect to, which would look like a region with nothing in it."""
+    session = boto3.Session()
+    real = {r for p in partitions for r in session.get_available_regions("ec2", p)}
+    for region in regions:
+        if region not in real:
+            close = difflib.get_close_matches(region, sorted(real), 5)
+            close.sort(key=lambda r: sorted(r) != sorted(region))  # swapped letters are the likeliest mistake
+            raise ScanError(
+                f"AWS has no region called {region!r} for this account."
+                + (f" Did you mean {close[0]}?" if close else "")
+            )
 
 
 def new_scan(options: Options) -> Scan:
@@ -130,6 +146,7 @@ def _run(scan: Scan, options: Options, session) -> None:
     identity = identify(session)
     own = identity["Account"]
     partition = identity["Arn"].split(":")[1]
+    _check_regions(options.regions, [partition])
     home = _HOME.get(partition, "us-east-1")
     scan.caller = identity["Arn"]
     scan.notices += credential_warnings(session, identity["Arn"])
@@ -141,10 +158,11 @@ def _run(scan: Scan, options: Options, session) -> None:
     if options.organization:
         scan.accounts += [a for a in members if a.id != own]
 
+    closed = {a.id for a in scan.accounts if a.status == "failed"}  # suspended or closed
     for account in scan.accounts:
         if scan.cancelled.is_set():
             break
-        if account.status == "failed":  # suspended or closed
+        if account.id in closed:
             continue
         try:
             in_account = (
@@ -159,6 +177,19 @@ def _run(scan: Scan, options: Options, session) -> None:
             reason, message = classify(error)
             account.status, account.message = "failed", message
             scan.add_gap(Gap(account.id, "global", "Whole account", reason, message))
+    _add_unchecked(scan, [a for a in scan.accounts if a.status != "done" and a.id not in closed], options)
+
+
+def _add_unchecked(scan: Scan, accounts: list[Account], options: Options) -> None:
+    """Count accounts that were not scanned as unknown, so that they are not missing from the log totals."""
+    checked = {(c.account, c.region, c.source) for c in scan.checks}
+    for account in accounts:
+        # Its own regions cannot be listed from outside, so assume the same ones as the starting account.
+        for region in account.regions or sorted(set(options.regions)) or scan.accounts[0].regions:
+            for source in ALL_SOURCES:
+                if (account.id, region, source) not in checked:
+                    note = f"This account was not scanned. {account.message}".strip()
+                    scan.add(Check(account.id, region, source, "unknown", note))
 
 
 def _alias(session, home: str) -> str:
@@ -270,9 +301,8 @@ def _collect(task: tuple[Context, str, object]) -> None:
             return
         function(ctx)
     except Exception as error:  # one failing service must not stop the scan
-        missing_here = isinstance(
-            error, EndpointConnectionError | ConnectTimeoutError
-        ) and ctx.call_region not in (
+        # No such address, for a service that AWS does not list in this region. A time-out is a gap.
+        missing_here = isinstance(error, EndpointConnectionError) and ctx.call_region not in (
             ctx.session.get_available_regions(function.service, ctx.partition) or [ctx.call_region]
         )
         if label in SOURCES:

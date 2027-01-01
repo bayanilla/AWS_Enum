@@ -70,7 +70,7 @@ function exposureView(data) {
       ? [h("div", { class: "split" }, pie(parts, { size: 236, hole: 0 }), firstFindings(data, ["critical", "high", "medium"], 7)), key(parts, true)]
       : nothing("No findings in what this scan could see."), "s7 wide"),
     panel("Internet-facing assets by type", open.length
-      ? columns(open.map(([type, n]) => ({ name: title(type), n, go: () => show("Assets", { type, public: true }) })), "types")
+      ? columns(open.map(([type, n]) => ({ name: title(type), n, go: () => show("Assets", { type, public: "yes" }) })), "types")
       : nothing("Nothing faces the internet in what this scan could see."), "s5 wide"),
     panel("Findings by area", data.findings.length ? [
       stackedBars(Object.entries(AREAS).map(([area, name]) => ({
@@ -134,11 +134,12 @@ const placeName = (data, place) => (data.accounts > 1 && names[place]) || place;
 
 function tiles(data) {
   const urgent = data.findings.filter((f) => f.severity === "critical" || f.severity === "high");
+  const unsure = data.assets.filter((a) => a.public === null).length;
   const tile = (value, label, go) => h("button", { class: "tile", onclick: go }, h("b", {}, value.toLocaleString()), h("span", {}, label));
   return h("div", { class: "tiles" },
     tile(data.accounts, data.accounts === 1 ? "account" : "accounts", () => show("Gaps")),
     tile(data.assets.length, "assets", () => show("Assets")),
-    tile(data.assets.filter((a) => a.public).length, "internet-facing assets", () => show("Assets", { public: true })),
+    tile(data.assets.filter((a) => a.public).length, `internet-facing assets${unsure ? `, ${unsure.toLocaleString()} unknown` : ""}`, () => show("Assets", { public: "yes" })),
     tile(urgent.length, "critical and high findings", () => show("Exposure")),
     tile(data.gaps.length, "gaps in what we could see", () => show("Gaps")));
 }

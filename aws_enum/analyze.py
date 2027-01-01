@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from . import policy
 from .context import blocked_by_organization
 from .model import Asset, Check, Finding, Gap, Scan
 
@@ -78,6 +79,52 @@ _OFF = {
         "Install the agent and attach an instance profile that allows Systems Manager.",
     ),
 }
+_PARTIAL = {
+    "CloudTrail": (
+        "medium",
+        "CloudTrail records only some activity",
+        "Some management events are not kept, so the record of who did what has holes.",
+        "Set the trail to record all management events, both read and write.",
+    ),
+    "Config": (
+        "low",
+        "AWS Config records only some resource types",
+        "Changes to the other resource types leave no history.",
+        "Set the recorder to record all resource types.",
+    ),
+    "VPC flow logs": (
+        "medium",
+        "VPC flow logs cover only some traffic",
+        "Some network connections are not recorded.",
+        "Turn on flow logs for all traffic in each VPC that is in use.",
+    ),
+    "Host access": (
+        "low",
+        "Some running instances are out of reach of Systems Manager",
+        "Responders cannot use Systems Manager to run commands on them or collect evidence.",
+        "Install the agent and attach an instance profile that allows Systems Manager.",
+    ),
+}
+_FAILING = {
+    "CloudTrail": (
+        "high",
+        "CloudTrail logs are failing to arrive",
+        "The trail is on, but AWS reports errors when it delivers the logs.",
+        "Fix the access policy of the place the logs go to, then check that new files arrive.",
+    ),
+    "Config": (
+        "medium",
+        "AWS Config is failing to record or deliver",
+        "The recorder is on, but AWS reports errors.",
+        "Check the recorder's role and the access policy of its bucket.",
+    ),
+    "VPC flow logs": (
+        "medium",
+        "VPC flow logs are failing to arrive",
+        "Flow logs are on, but AWS reports errors when it delivers them.",
+        "Check the flow log's role and the access policy of the place the logs go to.",
+    ),
+}
 
 
 def analyze(scan: Scan, account: str) -> None:
@@ -143,13 +190,19 @@ def _blocked_sources(scan: Scan, account: str) -> None:
             )
 
 
-def _open_rules(asset: Asset, groups: dict[str, Asset], version: int | None = None) -> list[dict]:
+def _open_rules(
+    asset: Asset, groups: dict[str, Asset], version: int | None = None, wanted=policy.is_open_cidr
+) -> list[dict]:
     rules = []
     for group in asset.details.get("security_groups", []):
-        for rule in groups[group].details.get("open_to_internet", []) if group in groups else []:
-            if version is None or (":" in rule["cidr"]) == (version == 6):
+        for rule in groups[group].details.get("inbound_rules", []) if group in groups else []:
+            if wanted(rule["source"]) and (version is None or (":" in rule["source"]) == (version == 6)):
                 rules.append(rule)
     return rules
+
+
+def _unread_groups(asset: Asset, groups: dict[str, Asset]) -> bool:
+    return any(g not in groups for g in asset.details.get("security_groups", []))
 
 
 def _covers(rule: dict, port: int) -> bool:
@@ -193,22 +246,43 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
     attached = {g for a in assets if a.type != "security group" for g in a.details.get("security_groups", [])}
     exposed: dict[str, tuple[Asset, list[dict], set[str]]] = {}
 
+    def was_read(asset: Asset, fact: str) -> bool:
+        return (asset.account, asset.region, fact) in scan.facts
+
+    wide: dict[str, tuple[Asset, list[dict], list[dict]]] = {}
     for a in assets:
         if a.type != "network interface":
             continue
+        # Interfaces of load balancers and databases are reported once, on the load balancer or database itself.
+        kind = a.details.get("kind")
+        balancer = kind in ("network_load_balancer", "load_balancer", "gateway_load_balancer")
+        balancer = balancer or a.name.startswith("ELB ")
+        balancers_read = was_read(a, "load_balancers_read") and was_read(a, "classic_load_balancers_read")
+        database = a.name.startswith("RDSNetworkInterface")
+        elsewhere = (balancer and balancers_read) or (database and was_read(a, "databases_read"))
+        target = instances.get(a.details.get("attached_to"), a)
+        addressed = a.details.get("public_ips") or a.details.get("ipv6")
+        no_groups = not a.details.get("security_groups")
+        if addressed and (_unread_groups(a, groups) or (balancer and not elsewhere and no_groups)):
+            for asset in (a, target):
+                asset.public = asset.public or None
         rules = _open_rules(a, groups, 4) if a.details.get("public_ips") else []
         addresses = set(a.details.get("public_ips", [])) if rules else set()
         if a.details.get("ipv6") and (rules6 := _open_rules(a, groups, 6)):
             rules = rules + rules6
             addresses |= set(a.details["ipv6"])
+        if addressed and not elsewhere:
+            partly = _open_rules(a, groups, 4, policy.is_wide_cidr) if a.details.get("public_ips") else []
+            partly += _open_rules(a, groups, 6, policy.is_wide_cidr) if a.details.get("ipv6") else []
+            if partly:
+                _, known_partly, known_open = wide.setdefault(target.key, (target, [], []))
+                known_partly += partly
+                known_open += rules
         if not rules:
             continue
         a.public = True
-        if a.details.get("kind") in ("network_load_balancer", "load_balancer", "gateway_load_balancer"):
+        if elsewhere:
             continue
-        if a.name.startswith(("ELB ", "RDSNetworkInterface")):
-            continue  # reported once, on the load balancer or database itself
-        target = instances.get(a.details.get("attached_to"), a)
         _, known_rules, known_addresses = exposed.setdefault(target.key, (target, [], set()))
         known_rules += rules
         known_addresses |= addresses
@@ -235,11 +309,16 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
                 "Require IMDSv2 on the instance.",
             )
 
+    for a in instances.values():
+        if a.state != "terminated" and not a.public and not was_read(a, "used_vpcs"):
+            a.public = None  # its network interfaces, which hold its addresses, could not be read
+
     for a in assets:
         if a.type in ("database", "data warehouse") and a.details.get("publicly_accessible"):
             ports = a.details.get("ports", [])
             rules = [r for r in _open_rules(a, groups) if any(_covers(r, p) for p in ports)]
-            a.public = bool(rules)
+            a.public = bool(rules) or (None if _unread_groups(a, groups) else False)
+            _wide(scan, wide, a, groups, ports)
             what = a.type.capitalize()
             if rules:
                 _add(
@@ -256,16 +335,21 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
                     a,
                     "low",
                     f"{what} has a public address",
-                    "No security group rule we could read opens it to everyone, but one rule change would.",
+                    "Its security groups could not all be read, so it may be open to everyone."
+                    if a.public is None
+                    else "No security group rule opens it to everyone, but one rule change would.",
                     "Turn off public access if nothing outside the VPC needs it.",
                 )
         elif a.type == "load balancer" and a.details.get("scheme") == "internet-facing":
             own_groups = a.details.get("security_groups", [])
-            ports = a.details.get("ports", [])
+            ports_read = a.details.get("ports") != "unknown"
+            ports = a.details.get("ports", []) if ports_read else []
             rules = _open_rules(a, groups)
             # A network load balancer without security groups accepts everything on its listener ports.
             reachable = [p for p in ports if not own_groups or any(_covers(r, p) for r in rules)]
-            a.public = bool(reachable)
+            unread = not ports_read or (ports and _unread_groups(a, groups))
+            a.public = bool(reachable) or (None if unread else False)
+            _wide(scan, wide, a, groups, ports)
             if reachable:
                 a.details["reachable_ports"] = ", ".join(map(str, reachable))
                 only_web = set(reachable) <= WEB_PORTS
@@ -278,8 +362,22 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
                     "Confirm that this service is meant to be public.",
                 )
 
+    for target, rules, open_rules in wide.values():
+        rules = [r for r in rules if not any(_contains(o, r) for o in open_rules)]
+        if not rules:
+            continue  # the same ports are already reported as open to everyone
+        severity, ports = describe_rules(rules)
+        _add(
+            scan,
+            target,
+            "medium" if severity in ("critical", "high") else "low",
+            f"{target.type.capitalize()} is open to a very wide range of addresses",
+            f"Not the whole internet, but {', '.join(sorted({r['source'] for r in rules}))} can reach it on {ports}.",
+            "Limit the security group to the addresses that need access.",
+        )
+
     for g in groups.values():
-        rules = g.details.get("open_to_internet")
+        rules = [r for r in g.details.get("inbound_rules", []) if policy.is_open_cidr(r["source"])]
         if not rules:
             continue
         severity, ports = describe_rules(rules)
@@ -293,6 +391,25 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
                 f"It allows {ports} from anywhere. We found nothing using it, but anything attached to it would be exposed.",
                 "Delete the group or tighten its rules.",
             )
+
+
+def _wide(scan: Scan, wide: dict, asset: Asset, groups: dict[str, Asset], ports: list[int]) -> None:
+    rules = [
+        r for r in _open_rules(asset, groups, wanted=policy.is_wide_cidr) if any(_covers(r, p) for p in ports)
+    ]
+    if rules:
+        wide[asset.key] = (asset, rules, _open_rules(asset, groups))
+
+
+def _contains(outer: dict, inner: dict) -> bool:
+    """True when every port that the inner rule opens is also opened by the outer one."""
+    if outer["protocol"] == "-1":
+        return True
+    if outer["protocol"] != inner["protocol"]:
+        return False
+    return inner["protocol"] not in ("tcp", "udp") or (
+        _covers(outer, inner["from"] or 0) and _covers(outer, 65535 if inner["to"] is None else inner["to"])
+    )
 
 
 def _add(scan: Scan, asset: Asset, severity: str, title: str, detail: str, next_step: str) -> None:
@@ -317,12 +434,16 @@ def _flow_logs(scan: Scan, account: str, assets: list[Asset]) -> None:
             )
             continue
         used = used - {None}
+        failing = scan.facts.get((account, region, "flow_logs_failing"), {})
+        both = {"ACCEPT", "REJECT"}
         children = defaultdict(set)
         for a in assets:
             if a.region == region and a.type in ("subnet", "network interface"):
                 children[a.details.get("vpc")].add(a.id)
-        covered = {v for v in used if v in logged}
-        partly = {v for v in used - covered if children[v] & logged}
+        covered = {v for v in used if logged.get(v, set()) >= both}
+        partly = {v for v in used - covered if ({v} | children[v]) & logged.keys()}
+        broken = {v: r for v in sorted(used - covered) for r in sorted({v} | children[v]) if r in failing}
+        partly |= broken.keys()
         missing = sorted(used - covered - partly)
         if not used:
             status, note = "n/a", "No network in use."
@@ -333,7 +454,13 @@ def _flow_logs(scan: Scan, account: str, assets: list[Asset]) -> None:
             note = f"{len(covered)} of {len(used)} networks in use are fully logged."
             if missing:
                 note += f" Not logged: {', '.join(missing)}."
-        scan.add(Check(account, region, "VPC flow logs", status, note))
+            some = sorted(partly - broken.keys())
+            if some:
+                note += f" Only some traffic or subnets logged: {', '.join(some)}."
+            if broken:
+                errors = "; ".join(f"{resource}: {failing[resource]}" for resource in broken.values())
+                note += f" AWS reports delivery errors. {errors}."
+        scan.add(Check(account, region, "VPC flow logs", status, note, failing=bool(used) and bool(broken)))
 
 
 def _host_access(scan: Scan, account: str, assets: list[Asset]) -> None:
@@ -365,11 +492,14 @@ def _missing_sources(scan: Scan, account: str) -> None:
     missing = defaultdict(list)
     for c in scan.checks:
         if c.account == account and c.status in ("off", "partial"):
-            missing[c.source].append(c)
-    for source, checks in missing.items():
-        severity, title, detail, next_step = _OFF[source]
+            wording = _FAILING if c.failing else _PARTIAL if c.status == "partial" else _OFF
+            missing[wording[c.source]].append(c)
+    for (severity, title, detail, next_step), checks in missing.items():
         regions = sorted(c.region for c in checks)
         total = len({c.region for c in scan.checks if c.account == account})
+        if checks[0].status == "partial":
+            notes = list(dict.fromkeys(c.note for c in checks))
+            detail += f" {' '.join(notes[:3])}" + (" See the table for the rest." if len(notes) > 3 else "")
         where = f"Affects {len(regions)} of {total} regions scanned: {', '.join(regions)}."
         scan.add(
             Finding(

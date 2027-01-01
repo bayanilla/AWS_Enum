@@ -17,18 +17,26 @@ def collector(service: str, label: str):
     return register
 
 
-def _open_rules(group: dict) -> list[dict]:
+def _inbound_rules(group: dict) -> list[dict]:
+    """Every rule that lets traffic in, one entry for each source."""
     rules = []
     for permission in group.get("IpPermissions", []):
-        sources = [r["CidrIp"] for r in permission.get("IpRanges", [])]
-        sources += [r["CidrIpv6"] for r in permission.get("Ipv6Ranges", [])]
-        for cidr in filter(policy.is_open_cidr, sources):
+        sources = [(r["CidrIp"], r) for r in permission.get("IpRanges", [])]
+        sources += [(r["CidrIpv6"], r) for r in permission.get("Ipv6Ranges", [])]
+        sources += [(r["PrefixListId"], r) for r in permission.get("PrefixListIds", [])]
+        sources += [
+            (r.get("GroupId") or r.get("GroupName", ""), r) for r in permission.get("UserIdGroupPairs", [])
+        ]
+        for source, r in sources:
+            owner = r.get("UserId")
             rules.append(
                 {
                     "protocol": permission["IpProtocol"],
                     "from": permission.get("FromPort"),
                     "to": permission.get("ToPort"),
-                    "cidr": cidr,
+                    "source": source,
+                    "account": owner if owner != group.get("OwnerId") else None,
+                    "description": r.get("Description") or "",
                 }
             )
     return rules
@@ -107,9 +115,8 @@ def security_groups(ctx: Context):
             details={
                 "description": g.get("Description"),
                 "vpc": g.get("VpcId"),
-                "open_to_internet": _open_rules(g),
             },
-        )
+        ).details["inbound_rules"] = _inbound_rules(g)  # kept when empty, which also means something
 
 
 @collector("ec2", "VPCs and subnets")
@@ -144,8 +151,17 @@ def networks(ctx: Context):
 
 @collector("ec2", "VPC flow logs")
 def flow_logs(ctx: Context):
-    logs = ctx.pages(ctx.client("ec2"), "describe_flow_logs", "FlowLogs")
-    ctx.fact("flow_logs", {f["ResourceId"] for f in logs if f.get("FlowLogStatus") == "ACTIVE"})
+    traffic, failing = {}, {}
+    for f in ctx.pages(ctx.client("ec2"), "describe_flow_logs", "FlowLogs"):
+        if f.get("FlowLogStatus") != "ACTIVE":
+            continue
+        if f.get("DeliverLogsStatus") == "FAILED":
+            failing[f["ResourceId"]] = f.get("DeliverLogsErrorMessage") or "no reason given"
+            continue
+        kind = f.get("TrafficType") or "ALL"
+        traffic.setdefault(f["ResourceId"], set()).update(("ACCEPT", "REJECT") if kind == "ALL" else (kind,))
+    ctx.fact("flow_logs", traffic)
+    ctx.fact("flow_logs_failing", failing)
 
 
 @collector("ec2", "Elastic IPs")
@@ -255,7 +271,7 @@ def load_balancers(ctx: Context):
         def listeners(arn=arn):
             return list(ctx.pages(client, "describe_listeners", "Listeners", LoadBalancerArn=arn))
 
-        _, found = ctx.attempt("Load balancer listeners", listeners)
+        ok, found = ctx.attempt("Load balancer listeners", listeners)
         ctx.asset(
             "elasticloadbalancing",
             "load balancer",
@@ -269,9 +285,10 @@ def load_balancers(ctx: Context):
                 "dns": lb.get("DNSName"),
                 "vpc": lb.get("VpcId"),
                 "security_groups": lb.get("SecurityGroups"),
-                "ports": sorted({li["Port"] for li in found or [] if li.get("Port")}),
+                "ports": sorted({li["Port"] for li in found if li.get("Port")}) if ok else "unknown",
             },
         )
+    ctx.fact("load_balancers_read", True)
 
 
 @collector("elb", "Classic load balancers")
@@ -294,6 +311,7 @@ def classic_load_balancers(ctx: Context):
                 "instances": [i["InstanceId"] for i in lb.get("Instances", [])],
             },
         )
+    ctx.fact("classic_load_balancers_read", True)
 
 
 @collector("autoscaling", "Auto Scaling groups")
@@ -336,6 +354,7 @@ def databases(ctx: Context):
                 "security_groups": [g["VpcSecurityGroupId"] for g in d.get("VpcSecurityGroups", [])],
             },
         )
+    ctx.fact("databases_read", True)
     for c in ctx.pages(rds, "describe_db_clusters", "DBClusters"):
         ctx.asset(
             "rds",
@@ -434,7 +453,10 @@ def elasticache(ctx: Context):
             arn=c.get("ARN"),
             state=c.get("CacheClusterStatus"),
             created=c.get("CacheClusterCreateTime"),
-            details={"engine": f"{c.get('Engine')} {c.get('EngineVersion', '')}".strip()},
+            details={
+                "engine": f"{c.get('Engine')} {c.get('EngineVersion', '')}".strip(),
+                "security_groups": [g["SecurityGroupId"] for g in c.get("SecurityGroups", [])],
+            },
         )
 
 
@@ -454,6 +476,7 @@ def opensearch(ctx: Context):
                     "engine": d.get("EngineVersion"),
                     "endpoint": d.get("Endpoint") or (d.get("Endpoints") or {}).get("vpc"),
                     "in_vpc": in_vpc,
+                    "security_groups": (d.get("VPCOptions") or {}).get("SecurityGroupIds"),
                 },
             )
             if not in_vpc:
@@ -481,17 +504,24 @@ def functions(ctx: Context):
     client = ctx.client("lambda")
     for f in ctx.pages(client, "list_functions", "Functions"):
         name = f["FunctionName"]
-        _, urls = ctx.attempt(
+        urls_ok, urls = ctx.attempt(
             "Lambda function URLs",
             lambda name=name: list(
                 ctx.pages(client, "list_function_url_configs", "FunctionUrlConfigs", FunctionName=name)
             ),
         )
-        _, result = ctx.attempt(
-            "Lambda function policies",
-            lambda name=name: client.get_policy(FunctionName=name),
-            absent=("ResourceNotFoundException",),
-        )
+        # An address can belong to an alias, which has a policy of its own. Its ARN ends in the alias name.
+        aliases = {u.get("FunctionArn", "").split(":", 7)[-1] for u in urls or [] if _has_alias(u)}
+        statements, policies_ok = [], True
+        for alias in [None, *sorted(aliases)]:
+            which = {"Qualifier": alias} if alias else {}
+            ok, found = ctx.attempt(
+                "Lambda function policies",
+                lambda name=name, which=which: client.get_policy(FunctionName=name, **which),
+                absent=("ResourceNotFoundException",),
+            )
+            policies_ok = policies_ok and ok
+            statements += policy.as_list(policy.parse((found or {}).get("Policy")).get("Statement"))
         asset = ctx.asset(
             "lambda",
             "function",
@@ -502,12 +532,17 @@ def functions(ctx: Context):
                 "runtime": f.get("Runtime"),
                 "role": f.get("Role"),
                 "vpc": (f.get("VpcConfig") or {}).get("VpcId"),
-                "urls": [f"{u['FunctionUrl']} ({u['AuthType']})" for u in urls or []],
+                "security_groups": (f.get("VpcConfig") or {}).get("SecurityGroupIds"),
+                "urls": [f"{u['FunctionUrl']} ({u['AuthType']})" for u in urls] if urls_ok else "unknown",
                 # Names only. Values often hold secrets, so they are dropped here and never stored.
                 "environment_variable_names": sorted((f.get("Environment") or {}).get("Variables") or {}),
             },
         )
-        ctx.check_policy(asset, (result or {}).get("Policy"))
+        ctx.check_policy(asset, {"Statement": statements}, known=urls_ok and policies_ok)
+
+
+def _has_alias(url: dict) -> bool:
+    return url.get("FunctionArn", "").count(":") == 7
 
 
 @collector("ecs", "ECS clusters and services")
@@ -546,7 +581,8 @@ def eks(ctx: Context):
     for name in ctx.pages(client, "list_clusters", "clusters"):
         ok, result = ctx.attempt("EKS cluster details", lambda name=name: client.describe_cluster(name=name))
         if not ok:
-            ctx.asset("eks", "kubernetes cluster", name, arn=ctx.arn("eks", f"cluster/{name}"))
+            asset = ctx.asset("eks", "kubernetes cluster", name, arn=ctx.arn("eks", f"cluster/{name}"))
+            asset.public = None
             continue
         c = result["cluster"]
         network = c.get("resourcesVpcConfig") or {}
@@ -570,6 +606,11 @@ def eks(ctx: Context):
                 "public_access_from": cidrs,
                 "control_plane_logs": log_types,
                 "vpc": network.get("vpcId"),
+                "security_groups": sorted(
+                    filter(
+                        None, {*network.get("securityGroupIds", []), network.get("clusterSecurityGroupId")}
+                    )
+                ),
             },
         )
         if open_api:
@@ -604,12 +645,12 @@ def ecr(ctx: Context):
             created=r.get("createdAt"),
             details={"uri": r.get("repositoryUri")},
         )
-        _, result = ctx.attempt(
+        ok, result = ctx.attempt(
             "Container repository policies",
             lambda name=r["repositoryName"]: client.get_repository_policy(repositoryName=name),
             absent=("RepositoryPolicyNotFoundException",),
         )
-        ctx.check_policy(asset, (result or {}).get("policyText"))
+        ctx.check_policy(asset, (result or {}).get("policyText"), known=ok)
 
 
 @collector("apigateway", "REST APIs")
@@ -652,14 +693,15 @@ def http_apis(ctx: Context):
 @collector("sqs", "SQS queues")
 def queues(ctx: Context):
     client = ctx.client("sqs")
-    for url in ctx.pages(client, "list_queues", "QueueUrls"):
+    # Without a page size, SQS returns the first 1,000 queues and does not say that there are more.
+    for url in ctx.pages(client, "list_queues", "QueueUrls", PaginationConfig={"PageSize": 1000}):
         name = url.rsplit("/", 1)[-1]
         asset = ctx.asset("sqs", "queue", name, arn=ctx.arn("sqs", name), details={"url": url})
-        _, result = ctx.attempt(
+        ok, result = ctx.attempt(
             "SQS queue policies",
             lambda url=url: client.get_queue_attributes(QueueUrl=url, AttributeNames=["Policy"]),
         )
-        ctx.check_policy(asset, ((result or {}).get("Attributes") or {}).get("Policy"))
+        ctx.check_policy(asset, ((result or {}).get("Attributes") or {}).get("Policy"), known=ok)
 
 
 @collector("sns", "SNS topics")
@@ -668,10 +710,10 @@ def topics(ctx: Context):
     for t in ctx.pages(client, "list_topics", "Topics"):
         arn = t["TopicArn"]
         asset = ctx.asset("sns", "topic", arn.split(":")[-1], arn=arn)
-        _, result = ctx.attempt(
+        ok, result = ctx.attempt(
             "SNS topic policies", lambda arn=arn: client.get_topic_attributes(TopicArn=arn)
         )
-        ctx.check_policy(asset, ((result or {}).get("Attributes") or {}).get("Policy"))
+        ctx.check_policy(asset, ((result or {}).get("Attributes") or {}).get("Policy"), known=ok)
 
 
 @collector("secretsmanager", "Secrets")
@@ -691,10 +733,10 @@ def secrets(ctx: Context):
                 "last_used": text(s.get("LastAccessedDate")),
             },
         )
-        _, result = ctx.attempt(
+        ok, result = ctx.attempt(
             "Secret policies", lambda arn=s["ARN"]: client.get_resource_policy(SecretId=arn)
         )
-        ctx.check_policy(asset, (result or {}).get("ResourcePolicy"), "critical")
+        ctx.check_policy(asset, (result or {}).get("ResourcePolicy"), "critical", known=ok)
 
 
 @collector("kms", "Encryption keys")
@@ -705,7 +747,7 @@ def keys(ctx: Context):
     for k in ctx.pages(client, "list_keys", "Keys"):
         ok, result = ctx.attempt("KMS key details", lambda id_=k["KeyId"]: client.describe_key(KeyId=id_))
         if not ok:
-            ctx.asset("kms", "key", k["KeyId"], arn=k["KeyArn"])
+            ctx.asset("kms", "key", k["KeyId"], arn=k["KeyArn"]).public = None
             continue
         meta = result["KeyMetadata"]
         if meta.get("KeyManager") == "AWS":
@@ -721,16 +763,16 @@ def keys(ctx: Context):
             created=meta.get("CreationDate"),
             details={"usage": meta.get("KeyUsage"), "origin": meta.get("Origin")},
         )
-        _, result = ctx.attempt(
+        ok, result = ctx.attempt(
             "KMS key policies",
             lambda id_=k["KeyId"]: client.get_key_policy(KeyId=id_, PolicyName="default"),
         )
-        ctx.check_policy(asset, (result or {}).get("Policy"))
+        ctx.check_policy(asset, (result or {}).get("Policy"), known=ok)
 
 
 @collector("acm", "Certificates")
 def certificates(ctx: Context):
-    for c in ctx.pages(ctx.client("acm"), "list_certificates", "CertificateSummaryList"):
+    for c in _every_certificate(ctx, ctx.client("acm")):
         ctx.asset(
             "acm",
             "certificate",
@@ -745,6 +787,26 @@ def certificates(ctx: Context):
                 "other_names": c.get("SubjectAlternativeNameSummaries"),
             },
         )
+
+
+def _every_certificate(ctx: Context, client):
+    """ACM lists only RSA 2048 certificates from the usual sources unless it is asked for the rest by name.
+
+    The names come from boto3, so that they match the installed version.
+    """
+    model = client.meta.service_model
+    accepted = model.operation_model("ListCertificates").input_shape.members
+    wanted = {"Includes": {"keyTypes": model.shape_for("KeyAlgorithm").enum}}
+    if "CertificateKeyPairOrigins" in accepted:
+        wanted["CertificateKeyPairOrigins"] = accepted["CertificateKeyPairOrigins"].member.enum
+    yield from ctx.pages(client, "list_certificates", "CertificateSummaryList", **wanted)
+    if "RootHierarchyTypes" in accepted:  # asking for these leaves out all others, so it takes a second list
+        wanted["RootHierarchyTypes"] = accepted["RootHierarchyTypes"].member.enum
+        _, found = ctx.attempt(
+            "Certificates under Amazon's newer roots",
+            lambda: list(ctx.pages(client, "list_certificates", "CertificateSummaryList", **wanted)),
+        )
+        yield from found or []
 
 
 @collector("cloudformation", "CloudFormation stacks")
@@ -787,6 +849,11 @@ SOURCES = ("CloudTrail", "GuardDuty", "Config", "Security Hub", "Access Analyzer
 def cloudtrail(ctx: Context):
     client = ctx.client("cloudtrail")
     best, note = "off", "No trail is recording management events here."
+    rank = ("off", "unknown", "partial", "failing", "on")
+
+    def better(status: str) -> bool:
+        return rank.index(status) > rank.index(best)
+
     for trail in client.describe_trails(includeShadowTrails=True)["trailList"]:
         arn, name, home = trail["TrailARN"], trail["Name"], trail.get("HomeRegion")
         owned = f":{ctx.account}:" in arn
@@ -819,7 +886,7 @@ def cloudtrail(ctx: Context):
             "CloudTrail status", lambda arn=arn, owner=owner: owner.get_trail_status(Name=arn)
         )
         if not ok:
-            if best == "off":
+            if better("unknown"):
                 best, note = "unknown", f"Could not read the status of trail {name}."
             continue
         if not status.get("IsLogging"):
@@ -830,14 +897,35 @@ def cloudtrail(ctx: Context):
         )
         coverage = _management_events(selectors) if ok else "unknown"
         where = f"{name} writes to {trail.get('S3BucketName')}"
+        problems = [
+            f"{place}: {status[key]}"
+            for place, key in (
+                ("S3", "LatestDeliveryError"),
+                ("CloudWatch Logs", "LatestCloudWatchLogsDeliveryError"),
+            )
+            if status.get(key)
+        ]
+        if problems and coverage != "none":
+            if better("failing"):
+                best, note = (
+                    "failing",
+                    f"{name} is on, but AWS reports delivery errors. {'. '.join(problems)}.",
+                )
+            continue
         if coverage == "all":
             best, note = "on", where
             break
         if coverage == "unknown":
             best, note = "on", f"{where}. Its event types could not be read."
-        elif coverage == "some" and best != "on":
+        elif coverage == "some" and better("partial"):
             best, note = "partial", f"{name} records only some management events."
-    ctx.check("CloudTrail", best, note)
+    _check_delivery(ctx, "CloudTrail", best, note)
+
+
+def _check_delivery(ctx: Context, source: str, status: str, note: str) -> None:
+    """Record a check. A source that is on but whose logs do not arrive is only partly on."""
+    failing = status == "failing"
+    ctx.check(source, "partial" if failing else status, note, failing=failing)
 
 
 def _management_events(selectors) -> str:
@@ -877,6 +965,19 @@ def config(ctx: Context):
     if not any(s.get("recording") for s in statuses):
         note = "A recorder exists but is stopped." if recorders else "No recorder in this region."
         return ctx.check("Config", "off", note)
+    _, channels = ctx.attempt("Config delivery", client.describe_delivery_channel_status)
+    deliveries = [("Recorder", s) for s in statuses if s.get("recording")]
+    for c in (channels or {}).get("DeliveryChannelsStatus", []):
+        deliveries += [("History to S3", c.get("configHistoryDeliveryInfo") or {})]
+        deliveries += [("Notifications", c.get("configStreamDeliveryInfo") or {})]
+    problems = [
+        f"{what}: {d.get('lastErrorMessage') or d.get('lastErrorCode') or 'no reason given'}"
+        for what, d in deliveries
+        if str(d.get("lastStatus")).lower() == "failure"
+    ]
+    if problems:
+        note = f"The recorder is on, but AWS reports errors. {'. '.join(problems)}."
+        return _check_delivery(ctx, "Config", "failing", note)
     everything = any((r.get("recordingGroup") or {}).get("allSupported") for r in recorders)
     ctx.check("Config", "on" if everything else "partial", "" if everything else "Only some resource types.")
 
@@ -895,8 +996,13 @@ def security_hub(ctx: Context):
 @collector("accessanalyzer", "Access Analyzer")
 def access_analyzer(ctx: Context):
     found = ctx.pages(ctx.client("accessanalyzer"), "list_analyzers", "analyzers")
-    active = [a["name"] for a in found if a.get("status") == "ACTIVE"]
+    running = [a for a in found if a.get("status") == "ACTIVE"]
+    # The other types look for unused or internal access, not for resources shared with outsiders.
+    active = [a["name"] for a in running if a.get("type") in ("ACCOUNT", "ORGANIZATION")]
     note = ", ".join(active) or "None here. An organization analyzer in another account would not show."
+    if running and not active:
+        names = ", ".join(a["name"] for a in running)
+        note = f"{names} does not look for outside access. An organization analyzer in another account would not show."
     ctx.check("Access Analyzer", "on" if active else "off", note)
 
 
