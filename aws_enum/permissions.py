@@ -21,6 +21,7 @@ ALLOWED: dict[str, tuple[str, tuple[str, ...]]] = {
             "ListAccessKeys",
             "ListAccountAliases",
             "ListMFADevices",
+            "ListUsers",
         ),
     ),
     "s3": (
@@ -89,6 +90,8 @@ ALLOWED: dict[str, tuple[str, tuple[str, ...]]] = {
     "logs": ("logs", ("DescribeLogGroups",)),
     "ssm": ("ssm", ("DescribeInstanceInformation",)),
     "resourcegroupstaggingapi": ("tag", ("GetResources",)),
+    # ListResources can make Resource Explorer set itself up. See explored_resources in collect_regional.py.
+    "resource-explorer-2": ("resource-explorer-2", ("GetIndex", "GetDefaultView", "ListResources")),
     "cloudtrail": ("cloudtrail", ("DescribeTrails", "GetTrailStatus", "GetEventSelectors")),
     "guardduty": ("guardduty", ("ListDetectors", "GetDetector")),
     "config": ("config", ("DescribeConfigurationRecorders", "DescribeConfigurationRecorderStatus")),
@@ -101,6 +104,7 @@ _IAM_ACTION = {
     ("s3", "ListBuckets"): "s3:ListAllMyBuckets",
     ("s3", "GetPublicAccessBlock"): "s3:GetBucketPublicAccessBlock",
     ("s3control", "GetPublicAccessBlock"): "s3:GetAccountPublicAccessBlock",
+    ("resource-explorer-2", "ListResources"): "resource-explorer-2:Search",
     ("apigateway", "GetRestApis"): "apigateway:GET",
     ("apigatewayv2", "GetApis"): "apigateway:GET",
 }

@@ -71,4 +71,4 @@ def test_policy_is_read_only():
     actions = policy["Statement"][0]["Action"]
     assert "s3:ListAllMyBuckets" in actions
     assert not any("*" in a for a in actions)
-    assert all(a.split(":")[1].startswith(("Describe", "List", "Get", "GET")) for a in actions)
+    assert all(a.split(":")[1].startswith(("Describe", "List", "Get", "GET", "Search")) for a in actions)

@@ -26,9 +26,12 @@ The demo scans a simulated organization with three accounts. Nothing is sent to 
 
 1. Sign in the way you already do for the AWS CLI, for example `aws sso login --profile my-profile`.
 2. Run `aws-enum`. It opens the page, or prints the address to open.
-3. Choose **New scan**, pick the profile, and check that the account shown is the one you mean.
+3. Open the gear at the top right and choose **Credentials**. Pick your profile, and check that the account and role shown are the ones you mean. If the profile uses single sign-on, you can sign in from there too.
+4. Choose **New scan**.
 
-To scan an **organization**, start from the management account or a delegated administrator for AWS Organizations. Enter the name of a role that exists in every member account and that your profile can assume. Accounts where the role is missing are listed under **Gaps**, and the scan carries on.
+If you cannot use a profile, **Credentials** also has a box for temporary credentials, such as the block that the AWS access portal gives you. It refuses long-lived keys, keeps the credentials in memory only, and loses them when `aws-enum` stops.
+
+To scan an **organization**, sign in to a delegated administrator account, such as your security account. It needs permission to list the organization's accounts. The management account also works, but AWS [recommends using it only for tasks that need it](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_best-practices_mgmt-acct.html). Enter the name of a role that exists in every member account and that your profile can assume. Accounts where the role is missing are listed under **Gaps**, and the scan carries on.
 
 You can also scan without the page. The result appears in the page the next time you open it:
 
@@ -41,7 +44,9 @@ The gear at the top right has the themes, which are the same seven as in Cyber T
 
 ## Permissions
 
-`aws-enum policy` prints an IAM policy with exactly the actions the tool uses. To scan an organization, the starting profile also needs `sts:AssumeRole` on the member role.
+`aws-enum policy` prints an IAM policy with exactly the actions the tool uses. To scan an organization, the starting profile also needs `sts:AssumeRole` on the member role, and each member role must trust the account you start from.
+
+Use temporary credentials, such as single sign-on or a role. The tool works with long-lived access keys and with the root user, but it warns you about both.
 
 Read-only is enforced in the tool as well. `aws_enum/permissions.py` lists every API call it can make, and any other call is refused before it is sent. This holds even if you run it with administrator credentials. The list leaves out calls that return stored data, such as S3 objects, secret values, parameters and log events.
 
@@ -55,7 +60,7 @@ Read-only is enforced in the tool as well. `aws_enum/permissions.py` lists every
 | Identity and keys | IAM users, roles and policies, root user, KMS, Secrets Manager (names only), ACM |
 | Messaging and operations | SQS, SNS, CloudFormation, CloudWatch log groups |
 | Logs and detection | CloudTrail, GuardDuty, Config, Security Hub, Access Analyzer, VPC flow logs, Systems Manager |
-| Everything else | Any resource that has, or once had, a tag |
+| Everything else | Any resource that has, or once had, a tag, and untagged resources where AWS Resource Explorer is set up |
 
 Search under **Assets** covers every field, so you can paste an IP address, ARN or access key ID from an alert to find what it belongs to.
 
@@ -63,14 +68,15 @@ Search under **Assets** covers every field, so you can paste an IP address, ARN 
 
 - **Check Gaps first.** It lists everything the scan could not read. A check that was refused shows as *Unknown*, never as *Off*.
 - **Network exposure is worked out, not tested.** It compares public addresses with security group rules. It does not check network ACLs or routes, and it does not connect to anything.
-- **Untagged resources in services not listed above are not found.**
+- **Untagged resources in services not listed above** are found only in regions where AWS Resource Explorer already has an index and a default view. The scan never turns Resource Explorer on, because that would create resources in your account. **Gaps** names the regions where it is missing.
+- **"Not used in 90 days" is a prompt to check,** not proof that something is safe to remove. Some roles exist for yearly or emergency use.
 - **"Outside account" means an account that the scan does not know.** If your profile cannot list the organization, your own other accounts can show up this way.
 
 ## Where results are kept
 
 Scans are saved in `~/.aws-enum/scans`, readable only by you. They describe your accounts in detail, so treat them as sensitive. Delete the files to remove them.
 
-The page is served to your computer only, and needs the key in the address that `aws-enum` prints. AWS keys are never entered in the page or saved.
+The page is served to your computer only, and needs the key in the address that `aws-enum` prints. Credentials are never saved or added to a scan.
 
 ## Development
 

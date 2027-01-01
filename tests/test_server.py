@@ -69,12 +69,7 @@ def test_scan_from_start_to_export(client, tmp_path):
 
 
 def test_bad_requests_get_a_message(client):
-    for body in (
-        {"organization": True},
-        {"regions": "us-east-1"},
-        {"regions": ["nope"]},
-        {"profile": "missing"},
-    ):
+    for body in ({"organization": True}, {"regions": "us-east-1"}, {"regions": ["nope"]}):
         response = client.post("/api/scans", json=body)
         assert response.status_code == 400, body
         assert response.json["error"]

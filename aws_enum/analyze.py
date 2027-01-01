@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from .model import Asset, Check, Finding, Scan
+from .model import Asset, Check, Finding, Gap, Scan
 
 SENSITIVE_PORTS = {
     21: "FTP",
@@ -86,6 +86,7 @@ def analyze(scan: Scan, account: str) -> None:
     _flow_logs(scan, account, assets)
     _host_access(scan, account, assets)
     _missing_sources(scan, account)
+    _untagged_gap(scan, account)
 
 
 def _open_rules(asset: Asset, groups: dict[str, Asset], version: int | None = None) -> list[dict]:
@@ -325,5 +326,21 @@ def _missing_sources(scan: Scan, account: str) -> None:
                 next_step,
                 account,
                 regions[0] if len(regions) == 1 else "multiple",
+            )
+        )
+
+
+def _untagged_gap(scan: Scan, account: str) -> None:
+    """Say once per account where untagged resources in other services could not be found."""
+    regions = [r for r in _regions(scan, account) if scan.facts.get((account, r, "explorer_ready")) is False]
+    if regions:
+        scan.add_gap(
+            Gap(
+                account,
+                regions[0] if len(regions) == 1 else "multiple",
+                "Untagged resources in services this tool does not list one by one",
+                "not set up",
+                "AWS Resource Explorer is not set up in "
+                f"{', '.join(regions)}. The scan does not turn it on, because that would change the account.",
             )
         )

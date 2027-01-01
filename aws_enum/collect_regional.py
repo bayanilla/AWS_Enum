@@ -700,6 +700,8 @@ def secrets(ctx: Context):
 @collector("kms", "Encryption keys")
 def keys(ctx: Context):
     client = ctx.client("kms")
+    aws_managed = set()
+    ctx.fact("aws_managed_keys", aws_managed)
     for k in ctx.pages(client, "list_keys", "Keys"):
         ok, result = ctx.attempt("KMS key details", lambda id_=k["KeyId"]: client.describe_key(KeyId=id_))
         if not ok:
@@ -707,6 +709,7 @@ def keys(ctx: Context):
             continue
         meta = result["KeyMetadata"]
         if meta.get("KeyManager") == "AWS":
+            aws_managed.add(k["KeyArn"])
             continue  # created and managed by AWS services, nothing for an analyst to act on
         asset = ctx.asset(
             "kms",
@@ -903,20 +906,22 @@ def managed_hosts(ctx: Context):
     ctx.fact("managed_hosts", {h["InstanceId"] for h in hosts if h.get("PingStatus") == "Online"})
 
 
-def tagged_resources(ctx: Context):
-    """Everything tagged that no collector above listed. Runs last so it can fill in missing tags."""
+def _unlisted(ctx: Context):
+    """Return a function that records a resource by ARN unless a collector above already listed it."""
     with ctx.scan.lock:
         known = {_loose(a.arn): a for a in ctx.scan.assets.values() if a.arn and a.account == ctx.account}
-    for r in ctx.pages(ctx.client("resourcegroupstaggingapi"), "get_resources", "ResourceTagMappingList"):
-        arn = r["ResourceARN"]
-        tags = tag_map(r.get("Tags"))
+        ignored = ctx.scan.facts.get((ctx.account, ctx.region, "aws_managed_keys"), set())
+
+    def record(arn: str, tags: dict, source: str) -> None:
         asset = known.get(_loose(arn))
         if asset:
             if not asset.tags:
                 asset.tags = tags
                 if asset.name == asset.id and tags.get("Name"):
                     asset.name = tags["Name"]
-            continue
+            return
+        if arn in ignored:
+            return
         _, _, service, region, _, resource = arn.split(":", 5)
         kind, _, rest = resource.replace(":", "/", 1).partition("/")
         ctx.asset(
@@ -926,11 +931,59 @@ def tagged_resources(ctx: Context):
             arn=arn,
             region=region or "global",
             tags=tags,
-            details={"source": "Found by tag only. It may have been deleted recently."},
+            details={"source": source},
+        )
+
+    return record
+
+
+def tagged_resources(ctx: Context):
+    """Everything tagged that no collector above listed. Runs after them so it can fill in missing tags."""
+    record = _unlisted(ctx)
+    for r in ctx.pages(ctx.client("resourcegroupstaggingapi"), "get_resources", "ResourceTagMappingList"):
+        record(
+            r["ResourceARN"], tag_map(r.get("Tags")), "Found by tag only. It may have been deleted recently."
         )
 
 
 tagged_resources.service = "resourcegroupstaggingapi"
+
+
+def explored_resources(ctx: Context):
+    """Everything else AWS Resource Explorer knows, tagged or not, in regions where it is already set up.
+
+    AWS creates an index and a view in a region the first time ListResources is called there, even for a
+    caller with read-only permissions. This tool must not change the account, so it calls ListResources only
+    after it has seen an active index and a default view, and names that view in the call.
+    """
+    client = ctx.client("resource-explorer-2")
+    missing = ("ResourceNotFoundException",)
+    ok, index = ctx.attempt("Resource Explorer", client.get_index, absent=missing)
+    if not ok:
+        return
+    view = ""
+    if (index or {}).get("State") in ("ACTIVE", "UPDATING"):
+        ok, default = ctx.attempt("Resource Explorer", client.get_default_view, absent=missing)
+        if not ok:
+            return
+        view = (default or {}).get("ViewArn") or ""
+    ctx.fact("explorer_ready", bool(view))
+    if not view:
+        return
+    record = _unlisted(ctx)
+    # A page size of 1000 would turn pagination off and cut the list short.
+    pages = client.get_paginator("list_resources").paginate(ViewArn=view, PaginationConfig={"PageSize": 500})
+    for page in pages:
+        for r in page.get("Resources", []):
+            # A view can also hold other regions and accounts, which are scanned in their own right.
+            if r.get("OwningAccountId", ctx.account) == ctx.account and r.get("Region") in (
+                ctx.region,
+                "global",
+            ):
+                record(r["Arn"], {}, "Found by AWS Resource Explorer.")
+
+
+explored_resources.service = "resource-explorer-2"
 
 
 def _loose(arn: str) -> str:

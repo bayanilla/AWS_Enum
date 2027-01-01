@@ -62,7 +62,7 @@ class Gap:
     account: str
     region: str
     what: str
-    reason: str  # denied | unreachable | error
+    reason: str  # denied | unreachable | not set up | error
     message: str
     count: int = 1
 
@@ -88,6 +88,7 @@ class Scan:
         self.finished: float | None = None
         self.caller = ""
         self.organization = ""
+        self.notices: list[str] = []  # advice about how the scan was run
         self.accounts: list[Account] = []
         self.assets: dict[str, Asset] = {}
         self.findings: list[Finding] = []
@@ -126,6 +127,7 @@ class Scan:
                 "finished": self.finished,
                 "caller": self.caller,
                 "organization": self.organization,
+                "notices": self.notices,
                 "options": self.options,
                 "accounts": [asdict(a) for a in self.accounts],
                 "tasks_done": self.tasks_done,

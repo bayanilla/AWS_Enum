@@ -10,10 +10,21 @@ from .context import Context, text
 
 GLOBAL: dict[str, object] = {}
 OLD_KEY_DAYS = 90
+UNUSED_DAYS = 90
 _EVERYONE = (
     "http://acs.amazonaws.com/groups/global/AllUsers",
     "http://acs.amazonaws.com/groups/global/AuthenticatedUsers",
 )
+
+
+def _unused(created: datetime, last_used: datetime | None) -> bool:
+    """Old enough to have been used, and not used recently."""
+    now = datetime.now(timezone.utc)
+    return (now - created).days > UNUSED_DAYS and (last_used is None or (now - last_used).days > UNUSED_DAYS)
+
+
+def _since(last_used: datetime | None) -> str:
+    return f"last used {last_used:%Y-%m-%d}" if last_used else "no recorded use"
 
 
 def collector(service: str, label: str):
@@ -80,16 +91,19 @@ def identities(ctx: Context):
             policy.grants_admin(i["PolicyDocument"]) for i in inline
         )
 
+    _, listed = ctx.attempt("IAM console sign-ins", lambda: list(ctx.pages(client, "list_users", "Users")))
+    # None means the list could not be read, which is not the same as never signed in.
+    sign_ins = None if listed is None else {u["UserName"]: u.get("PasswordLastUsed") for u in listed}
     for u in users:
         admin = is_admin(u, "UserPolicyList") or any(
             is_admin(groups[g], "GroupPolicyList") for g in u.get("GroupList", []) if g in groups
         )
-        _user(ctx, client, u, admin)
+        _user(ctx, client, u, admin, sign_ins)
     for r in roles:
         _role(ctx, r, is_admin(r, "RolePolicyList"))
 
 
-def _user(ctx: Context, client, user: dict, admin: bool):
+def _user(ctx: Context, client, user: dict, admin: bool, sign_ins: dict | None):
     name = user["UserName"]
     keys_ok, keys = ctx.attempt(
         "IAM access keys",
@@ -103,7 +117,7 @@ def _user(ctx: Context, client, user: dict, admin: bool):
         lambda: list(ctx.pages(client, "list_mfa_devices", "MFADevices", UserName=name)),
     )
     now = datetime.now(timezone.utc)
-    described, old = [], []
+    described, old, unused = [], [], []
     for k in keys or []:
         key_id, age = k["AccessKeyId"], (now - k["CreateDate"]).days
         _, used = ctx.attempt(
@@ -111,11 +125,11 @@ def _user(ctx: Context, client, user: dict, admin: bool):
             lambda key_id=key_id: client.get_access_key_last_used(AccessKeyId=key_id),
         )
         last = ((used or {}).get("AccessKeyLastUsed") or {}).get("LastUsedDate")
-        last_text = (
-            f"last used {last:%Y-%m-%d}" if last else "no recorded use" if used else "last use unknown"
-        )
+        last_text = _since(last) if used else "last use unknown"
         described.append(f"{key_id} ({k['Status']}, {age} days old, {last_text})")
-        if k["Status"] == "Active" and age > OLD_KEY_DAYS:
+        if k["Status"] == "Active" and used and _unused(k["CreateDate"], last):
+            unused.append(key_id)  # removing it is better advice than rotating it
+        elif k["Status"] == "Active" and age > OLD_KEY_DAYS:
             old.append(key_id)
     asset = ctx.asset(
         "iam",
@@ -128,6 +142,7 @@ def _user(ctx: Context, client, user: dict, admin: bool):
             "administrator": admin,
             "console_password": bool(login) if login_ok else "unknown",
             "mfa": bool(mfa) if mfa_ok else "unknown",
+            "last_sign_in": "unknown" if sign_ins is None else text(sign_ins.get(name)) or "no recorded use",
             "access_keys": described if keys_ok else "unknown",
             "groups": user.get("GroupList"),
         },
@@ -139,6 +154,24 @@ def _user(ctx: Context, client, user: dict, admin: bool):
             "Administrator signs in without MFA" if admin else "User signs in without MFA",
             "A stolen password is enough to sign in to the console as this user.",
             "Require MFA, or move the person to single sign-on.",
+            asset,
+        )
+    if unused:
+        ctx.finding(
+            "medium" if admin else "low",
+            "identity",
+            f"Access key has not been used in {UNUSED_DAYS} days",
+            f"Active keys nobody seems to need: {', '.join(unused)}.",
+            "Deactivate the key, then delete it once you are sure nothing breaks.",
+            asset,
+        )
+    if login and sign_ins is not None and _unused(login["LoginProfile"]["CreateDate"], sign_ins.get(name)):
+        ctx.finding(
+            "medium" if admin else "low",
+            "identity",
+            f"Console password has not been used in {UNUSED_DAYS} days",
+            f"Console sign-in for this user: {_since(sign_ins.get(name))}.",
+            "Remove the password, or the user if nothing else needs it.",
             asset,
         )
     if old:
@@ -194,6 +227,17 @@ def _role(ctx: Context, role: dict, admin: bool):
             "Role trusts any GitHub repository",
             "The trust policy does not limit which repositories can assume this role.",
             "Add a condition on token.actions.githubusercontent.com:sub that names your repositories.",
+            asset,
+        )
+    # Service-linked and single sign-on roles are managed by AWS services, so they are not yours to remove.
+    managed = role.get("Path", "").startswith(("/aws-service-role/", "/aws-reserved/"))
+    if not managed and _unused(role["CreateDate"], last_used):
+        ctx.finding(
+            "medium" if admin else "low",
+            "identity",
+            f"Role has not been used in {UNUSED_DAYS} days",
+            f"Role use: {_since(last_used)}." + (" It is an administrator." if admin else ""),
+            "Remove the role if nobody needs it. Check first for yearly or emergency use.",
             asset,
         )
     if outside:

@@ -14,6 +14,7 @@ import boto3
 from flask import Flask, Response, abort, jsonify, redirect, request, send_from_directory
 
 from . import __version__, scanner
+from .credentials import Credentials
 from .permissions import iam_policy
 from .store import Store, to_csv
 
@@ -24,7 +25,9 @@ COOKIE = "aws_enum_key"
 def create_app(store: Store | None = None, key: str | None = None, demo: bool = False) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["KEY"] = key or secrets.token_urlsafe(24)
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
     store = store or Store()
+    credentials = Credentials()
     running: dict[str, scanner.Scan] = {}
     start_lock = threading.Lock()
 
@@ -66,10 +69,8 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
 
     @app.get("/api/setup")
     def setup():
-        profiles = [] if demo else boto3.Session().available_profiles
         regions = boto3.Session().get_available_regions("ec2")
         return jsonify(
-            profiles=profiles,
             regions=regions,
             demo=demo,
             policy=iam_policy(),
@@ -77,11 +78,42 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
             folder=str(store.folder),
         )
 
-    @app.post("/api/identity")
+    def describe_identity(session) -> dict:
+        found = scanner.identify(session)
+        warnings = [] if demo else scanner.credential_warnings(session, found["Arn"])
+        return {"account": found["Account"], "arn": found["Arn"], "warnings": warnings}
+
+    @app.get("/api/identity")
     def identity():
-        profile = _options(request.get_json()).profile
-        found = scanner.identify(_session(profile), profile)
-        return jsonify(account=found["Account"], arn=found["Arn"])
+        return jsonify(describe_identity(credentials.session()))
+
+    @app.get("/api/credentials")
+    def show_credentials():
+        return jsonify(credentials.describe())
+
+    @app.post("/api/credentials")
+    def choose_credentials():
+        body = request.get_json()
+        if not isinstance(body, dict):
+            raise scanner.ScanError("Choose a profile or paste credentials.")
+        if body.get("pasted"):
+            credentials.paste(str(body["pasted"]), describe_identity)
+        else:
+            credentials.use_profile(str(body.get("profile") or ""))
+        return jsonify(credentials.describe())
+
+    @app.post("/api/credentials/forget")
+    def forget_credentials():
+        credentials.forget()
+        return jsonify(credentials.describe())
+
+    @app.get("/api/login")
+    def login_status():
+        return jsonify(credentials.login_status())
+
+    @app.post("/api/login")
+    def login():
+        return jsonify(credentials.login()), 202
 
     @app.get("/api/scans")
     def scans():
@@ -97,10 +129,10 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
     @app.post("/api/scans")
     def start():
         options = _options(request.get_json())
+        options.profile = credentials.label
         scan = scanner.new_scan(options)
-        scanner.identify(
-            _session(options.profile), options.profile
-        )  # fail now, with a message they can act on
+        session = credentials.session()
+        scanner.identify(session)  # fail now, with a message they can act on
         with start_lock:
             if any(s.status == "running" for s in running.values()):
                 raise scanner.ScanError("A scan is already running. Wait for it, or stop it first.")
@@ -108,7 +140,7 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
             running[scan.id] = scan
 
         def work():
-            scanner.run(scan, options)
+            scanner.run(scan, options, session)
             store.save(scan.to_dict())
 
         threading.Thread(target=work, daemon=True, name="scan").start()
@@ -146,25 +178,12 @@ def create_app(store: Store | None = None, key: str | None = None, demo: bool = 
     return app
 
 
-def _session(profile: str):
-    session = scanner.open_session(profile)
-    config = session._session.get_scoped_config()
-    if config.get("mfa_serial"):
-        # botocore would ask for the code in the terminal, where nobody using the browser would see it.
-        raise scanner.ScanError(
-            "This profile asks for an MFA code, which the browser cannot pass on. Sign in with single sign-on, or "
-            "load temporary credentials with `aws configure export-credentials` before you start aws-enum."
-        )
-    return session
-
-
 def _options(body) -> scanner.Options:
     body = body if isinstance(body, dict) else {}
     regions = body.get("regions") or []
     if not isinstance(regions, list) or not all(isinstance(r, str) for r in regions):
         raise scanner.ScanError("Regions must be a list of region names.")
     return scanner.Options(
-        profile=str(body.get("profile") or ""),
         organization=bool(body.get("organization")),
         role=str(body.get("role") or "").strip(),
         external_id=str(body.get("external_id") or "").strip(),

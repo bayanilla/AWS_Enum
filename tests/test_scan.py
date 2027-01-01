@@ -1,9 +1,14 @@
+from datetime import datetime, timedelta, timezone
+
 import boto3
 import pytest
 from botocore.exceptions import ClientError
 
-from aws_enum import context, demo, scanner
-from aws_enum.collect_regional import SOURCES
+from aws_enum import collect_global, context, demo, scanner
+from aws_enum.analyze import _untagged_gap
+from aws_enum.collect_global import _unused
+from aws_enum.collect_regional import SOURCES, explored_resources
+from aws_enum.model import Account, Scan
 
 
 def found(result, title, account=None):
@@ -28,7 +33,7 @@ def test_covers_every_account(result, accounts):
 
 def test_only_simulator_limits_are_gaps(result):
     # Anything else here is a collector that broke.
-    allowed = {"Access Analyzer", "Systems Manager hosts", "Lambda function URLs"}
+    allowed = {"Access Analyzer", "Systems Manager hosts", "Lambda function URLs", "Resource Explorer"}
     assert {g["what"] for g in result["gaps"]} <= allowed
 
 
@@ -126,3 +131,105 @@ def test_unknown_profile_is_explained(accounts):
     with pytest.raises(scanner.ScanError, match="no AWS profile"):
         scanner.open_session("does-not-exist")
     assert boto3.Session().region_name == "us-east-1"
+
+
+class FakeExplorer:
+    """Stands in for Resource Explorer, which moto does not simulate."""
+
+    def __init__(self, state=None, view=""):
+        self.state, self.view, self.calls = state, view, []
+
+    def get_index(self):
+        self.calls.append("get_index")
+        if not self.state:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "none"}}, "GetIndex")
+        return {"State": self.state}
+
+    def get_default_view(self):
+        self.calls.append("get_default_view")
+        return {"ViewArn": self.view} if self.view else {}
+
+    def get_paginator(self, operation):
+        self.calls.append(operation)
+        return self
+
+    def paginate(self, ViewArn, PaginationConfig):
+        assert ViewArn == self.view
+        assert PaginationConfig["PageSize"] < 1000
+
+        def item(arn, account="111111111111", region="us-east-1"):
+            return {"Arn": arn, "OwningAccountId": account, "Region": region}
+
+        return [
+            {
+                "Resources": [
+                    item("arn:aws:kinesis:us-east-1:111111111111:stream/clicks"),
+                    item("arn:aws:sqs:us-east-1:111111111111:known"),
+                    item("arn:aws:kinesis:eu-west-1:111111111111:stream/elsewhere", region="eu-west-1"),
+                    item("arn:aws:kinesis:us-east-1:222222222222:stream/other", account="222222222222"),
+                ]
+            }
+        ]
+
+
+def explore(monkeypatch, explorer):
+    scan = Scan("test", {})
+    scan.accounts = [Account("111111111111", regions=["us-east-1"])]
+    ctx = context.Context(scan, None, "111111111111", "us-east-1", "aws", "us-east-1", {"111111111111"})
+    monkeypatch.setattr(ctx, "client", lambda service, region=None: explorer)
+    ctx.asset("sqs", "queue", "known", arn="arn:aws:sqs:us-east-1:111111111111:known")
+    explored_resources(ctx)
+    _untagged_gap(scan, "111111111111")
+    return scan
+
+
+def test_resource_explorer_adds_what_nothing_else_listed(monkeypatch):
+    scan = explore(monkeypatch, FakeExplorer("ACTIVE", "arn:view"))
+    assert {a.name for a in scan.assets.values()} == {"known", "clicks"}
+    assert not scan.gaps
+
+
+@pytest.mark.parametrize(
+    "explorer", [FakeExplorer(), FakeExplorer("CREATING", "arn:view"), FakeExplorer("ACTIVE")]
+)
+def test_resource_explorer_is_never_set_up_by_a_scan(monkeypatch, explorer):
+    scan = explore(monkeypatch, explorer)
+    assert "list_resources" not in explorer.calls  # this call would create an index
+    assert [g.reason for g in scan.gaps.values()] == ["not set up"]
+
+
+def test_unused_needs_age_and_no_recent_use():
+    now = datetime.now(timezone.utc)
+    old, recent = now - timedelta(days=200), now - timedelta(days=5)
+    assert _unused(old, None)
+    assert _unused(old, old)
+    assert not _unused(old, recent)
+    assert not _unused(recent, None)
+
+
+def test_unused_identities_are_reported(accounts, monkeypatch):
+    monkeypatch.setattr(collect_global, "UNUSED_DAYS", -1)  # the simulated identities are new
+    monkeypatch.setattr(scanner, "REGIONAL", {})
+    options = scanner.Options(organization=True, role=demo.ROLE, regions=["us-east-1"])
+    result = scanner.run(scanner.new_scan(options), options).to_dict()
+    assert found(result, "Access key has not been used in -1 days") == {"deploy-bot"}
+    assert found(result, "Console password has not been used in -1 days") == {"alex"}
+    assert {"vendor-monitoring", "ci-deploy"} <= found(result, "Role has not been used in -1 days")
+
+
+@pytest.mark.parametrize(
+    ("key", "caller", "expected"),
+    [
+        ("ASIAEXAMPLE", "arn:aws:sts::111111111111:assumed-role/audit/me", []),
+        ("AKIAEXAMPLE", "arn:aws:iam::111111111111:user/me", ["long-lived"]),
+        ("AKIAEXAMPLE", "arn:aws:iam::111111111111:root", ["root user", "long-lived"]),
+    ],
+)
+def test_credential_warnings(key, caller, expected):
+    warnings = scanner.credential_warnings(boto3.Session(key, "secret"), caller)
+    assert len(warnings) == len(expected)
+    assert all(word in warning for word, warning in zip(expected, warnings, strict=True))
+
+
+def test_scanning_from_the_management_account_is_noted(result):
+    assert any("management account" in n for n in result["notices"])

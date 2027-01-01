@@ -46,8 +46,7 @@ const mark = (status) => h("span", { class: `mark ${status === "n/a" ? "none" : 
 
 async function start() {
   setup = await api("/api/setup");
-  const profiles = setup.demo ? ["Demo organization"] : ["Default credentials", ...setup.profiles];
-  $("scan-form").profile.append(...profiles.map((p, i) => h("option", { value: i ? p : "" }, p)));
+  api("/api/credentials").then(showCredentials).catch((error) => banner(error.message));
   $("region-list").append(...setup.regions.map((r) => h("option", { value: r })));
   $("version").textContent = setup.version;
   $("folder").textContent = setup.folder;
@@ -304,16 +303,18 @@ function visibility() {
 function gaps() {
   const accounts = scan.accounts.filter((a) => !filters.account || a.id === filters.account);
   const list = scan.gaps.filter((row) => matches(row));
-  const reasons = { denied: "Access denied", unreachable: "No answer", error: "Error" };
+  const reasons = { denied: "Access denied", unreachable: "No answer", "not set up": "Not set up", error: "Error" };
   const states = { done: "Scanned", failed: "Not scanned", pending: "Not scanned", scanning: "Not finished" };
+  const notices = scan.notices || []; // scans saved by earlier versions have none
   return [
+    ...(notices.length ? [h("h2", {}, "How this scan was run"), ...notices.map((text) => h("p", { class: "advice" }, text))] : []),
     h("h2", {}, "Accounts"),
     table(["Account", "Result", "Regions", "Note"], accounts.map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, states[a.status]), h("td", {}, a.regions.length), h("td", {}, a.message)))),
     h("h2", {}, "What the scan could not see"),
     list.length ? table(["What", "Account", "Region", "Why", "Times", "AWS said"], list.map((g) => h("tr", {},
       h("td", {}, g.what), h("td", {}, names[g.account] || g.account), h("td", { class: "fixed" }, g.region), h("td", { class: "fixed" }, reasons[g.reason]), h("td", {}, g.count), h("td", { class: "muted" }, g.message))))
       : h("p", { class: "muted" }, "Every check ran."),
-    h("p", { class: "hint" }, "Services this tool does not list one by one appear under Assets only if their resources are tagged."),
+    h("p", { class: "hint" }, "In services this tool does not list one by one, it finds resources that are tagged, and untagged ones where AWS Resource Explorer is set up."),
   ];
 }
 
@@ -351,15 +352,88 @@ $("about-open").onclick = () => {
 
 // --- New scan ------------------------------------------------------------------------------------
 
+let credentials, loginTimer;
+
+// Shows who the active credentials belong to, in the gear menu and both dialogs.
 async function identify() {
-  $("identity").textContent = "Checking…";
+  const places = ["identity", "active"].map($);
+  places.forEach((el) => { el.textContent = "Checking who you are signed in as…"; });
+  $("menu-who").textContent = "";
   try {
-    const who = await api("/api/identity", { profile: $("scan-form").profile.value });
-    $("identity").textContent = `Signed in to account ${who.account} as ${who.arn}`;
+    const who = await api("/api/identity");
+    const role = who.arn.split(":").pop();
+    places.forEach((el) => el.replaceChildren(
+      h("strong", {}, "Active: "), `account ${who.account}, ${role}${credentials.pasted ? " (pasted)" : ""}`,
+      ...who.warnings.map((text) => h("span", { class: "advice" }, text))));
+    $("menu-who").textContent = `${who.account}, ${role}`;
   } catch (error) {
-    $("identity").textContent = error.message;
+    places.forEach((el) => el.replaceChildren(h("span", { class: "error" }, error.message)));
+    $("menu-who").textContent = "Not signed in";
   }
 }
+
+function showCredentials(next) {
+  credentials = next;
+  const options = [{ name: "", sso: next.default_sso }, ...next.profiles];
+  $("profile").replaceChildren(
+    ...(next.pasted ? [h("option", { value: "", selected: true, disabled: true }, "Using pasted credentials")] : []),
+    ...options.map((p) => h("option", { value: p.name, selected: !next.pasted && p.name === next.profile }, p.name || (setup.demo ? "Demo organization" : "Default credentials"))));
+  $("sso").hidden = next.pasted || !options.find((p) => p.name === next.profile)?.sso;
+  $("forget").hidden = !next.pasted;
+  return identify();
+}
+
+async function changeCredentials(path, body) {
+  $("credentials-error").textContent = "";
+  try {
+    const next = await api(path, body);
+    await showCredentials(next);
+    return true;
+  } catch (error) {
+    $("credentials-error").textContent = error.message;
+    return false;
+  }
+}
+
+function followLogin(login) {
+  clearTimeout(loginTimer);
+  const texts = { running: "Finish signing in in the browser window that opened.", done: "Signed in.", failed: "Sign-in did not finish.", idle: "" };
+  $("sso-status").textContent = [texts[login.status], login.status === "done" ? "" : login.output.trim()].filter(Boolean).join("\n");
+  $("sso-login").disabled = login.status === "running";
+  if (login.status === "done") identify();
+  if (login.status === "running") {
+    loginTimer = setTimeout(() => api("/api/login").then(followLogin).catch((error) => {
+      $("sso-login").disabled = false;
+      $("credentials-error").textContent = error.message;
+    }), 1000);
+  }
+}
+
+function openCredentials() {
+  $("credentials-error").textContent = $("sso-status").textContent = "";
+  $("credentials-dialog").showModal();
+  identify();
+}
+$("credentials-open").onclick = () => {
+  $("menu").hidePopover();
+  openCredentials();
+};
+$("change-credentials").onclick = openCredentials;
+$("credentials-close").onclick = () => $("credentials-dialog").close();
+$("credentials-dialog").onclose = () => { $("pasted").value = ""; };
+$("profile").onchange = (event) => changeCredentials("/api/credentials", { profile: event.target.value });
+$("forget").onclick = () => changeCredentials("/api/credentials/forget", {});
+$("pasted").oninput = () => { $("credentials-error").textContent = ""; };
+$("sso-login").onclick = () => {
+  $("credentials-error").textContent = "";
+  api("/api/login", {}).then(followLogin).catch((error) => { $("credentials-error").textContent = error.message; });
+};
+$("paste-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const pasted = $("pasted").value;
+  $("pasted").value = ""; // do not leave them on the page, whether or not AWS accepts them
+  if (await changeCredentials("/api/credentials", { pasted })) $("paste-box").open = false;
+};
 
 function openDialog() {
   $("scan-error").textContent = "";
@@ -374,7 +448,6 @@ $("copy-policy").onclick = async () => {
   $("copy-policy").textContent = "Copied";
 };
 $("scan-select").onchange = (e) => open(e.target.value).catch((error) => banner(error.message));
-$("scan-form").profile.onchange = identify;
 $("scan-form").onchange = () => { $("org-fields").hidden = $("scan-form").scope.value !== "organization"; };
 $("scan-form").onsubmit = async (event) => {
   event.preventDefault();
@@ -384,7 +457,7 @@ $("scan-form").onsubmit = async (event) => {
   try {
     const organization = form.scope.value === "organization";
     const progress = await api("/api/scans", {
-      profile: form.profile.value, organization,
+      organization,
       role: organization ? form.role.value : "", external_id: organization ? form.external_id.value : "",
       regions: form.regions.value.split(/[\s,]+/).filter(Boolean),
     });

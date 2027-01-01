@@ -21,7 +21,7 @@ from botocore.exceptions import (
 
 from .analyze import analyze
 from .collect_global import GLOBAL
-from .collect_regional import REGIONAL, SOURCES, tagged_resources
+from .collect_regional import REGIONAL, SOURCES, explored_resources, tagged_resources
 from .context import CLIENT_CONFIG, Context, classify
 from .model import Account, Check, Gap, Scan
 from .permissions import guard
@@ -75,7 +75,7 @@ def open_session(profile: str = ""):
     return session
 
 
-def identify(session, profile: str = "") -> dict:
+def identify(session) -> dict:
     """Who these credentials belong to, or a ScanError that says how to fix them."""
     region = session.region_name or "us-east-1"
     try:
@@ -85,16 +85,33 @@ def identify(session, profile: str = "") -> dict:
             "No AWS credentials were found. Run `aws configure sso` or `aws configure` first."
         ) from error
     except (ClientError, BotoCoreError) as error:
-        flag = f" --profile {profile}" if profile else ""
         raise ScanError(
-            f"AWS did not accept these credentials. If you use single sign-on, run `aws sso login{flag}`. ({error})"
+            f"AWS did not accept these credentials. They may have expired, so sign in again and retry. ({error})"
         ) from error
 
 
-def run(scan: Scan, options: Options) -> Scan:
-    """Run a scan to the end. Problems are recorded on the scan and never raised."""
+def credential_warnings(session, caller: str) -> list[str]:
+    """Advice about the credentials in use. They still work, so these do not stop a scan."""
+    warnings = []
+    if caller.endswith(":root"):
+        warnings.append("You are signed in as the root user. Use a role with read-only access instead.")
+    credentials = session.get_credentials()
+    # Long-term access keys start with AKIA and temporary ones with ASIA.
+    if credentials and (credentials.access_key or "").startswith("AKIA"):
+        warnings.append(
+            "This profile uses a long-lived access key. AWS recommends temporary credentials, for example through "
+            "single sign-on (`aws configure sso`)."
+        )
+    return warnings
+
+
+def run(scan: Scan, options: Options, session=None) -> Scan:
+    """Run a scan to the end. Problems are recorded on the scan and never raised.
+
+    Uses `session` when given, which must already be guarded, and the profile in `options` otherwise.
+    """
     try:
-        _run(scan, options)
+        _run(scan, options, session or open_session(options.profile))
         scan.status = "cancelled" if scan.cancelled.is_set() else "done"
     except ScanError as error:
         scan.status, scan.message = "failed", str(error)
@@ -105,13 +122,13 @@ def run(scan: Scan, options: Options) -> Scan:
     return scan
 
 
-def _run(scan: Scan, options: Options) -> None:
-    session = open_session(options.profile)
-    identity = identify(session, options.profile)
+def _run(scan: Scan, options: Options, session) -> None:
+    identity = identify(session)
     own = identity["Account"]
     partition = identity["Arn"].split(":")[1]
     home = _HOME.get(partition, "us-east-1")
     scan.caller = identity["Arn"]
+    scan.notices += credential_warnings(session, identity["Arn"])
 
     members = _organization(scan, session, own, home, required=options.organization)
     known = {own} | {a.id for a in members}
@@ -152,7 +169,13 @@ def _organization(scan: Scan, session, own: str, home: str, required: bool) -> l
     """The organization's accounts. Also read for a single account, to tell inside sharing from outside."""
     client = session.client("organizations", region_name=home, config=CLIENT_CONFIG)
     try:
-        scan.organization = client.describe_organization()["Organization"]["Id"]
+        organization = client.describe_organization()["Organization"]
+        scan.organization = organization["Id"]
+        if required and organization.get("MasterAccountId") == own:
+            scan.notices.append(
+                "This scan started from the management account. AWS recommends using that account only for tasks "
+                "that need it. Next time, start from a delegated administrator account."
+            )
         accounts = []
         for page in client.get_paginator("list_accounts").paginate():
             for a in page["Accounts"]:
@@ -209,12 +232,14 @@ def _scan_account(scan, session, account: Account, partition, home, known, wante
 
     first = [(context("global"), label, f) for label, f in GLOBAL.items()]
     first += [(context(r), label, f) for r in account.regions for label, f in REGIONAL.items()]
-    last = [(context(r), "Tagged resources", tagged_resources) for r in account.regions]
+    tagged = [(context(r), "Tagged resources", tagged_resources) for r in account.regions]
+    explored = [(context(r), "Resource Explorer", explored_resources) for r in account.regions]
     with scan.lock:
-        scan.tasks_done, scan.tasks_total = 0, len(first) + len(last)
+        scan.tasks_done, scan.tasks_total = 0, len(first) + len(tagged) + len(explored)
     with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(_collect, first))
-        list(pool.map(_collect, last))
+        list(pool.map(_collect, tagged))
+        list(pool.map(_collect, explored))
     analyze(scan, account.id)
 
 

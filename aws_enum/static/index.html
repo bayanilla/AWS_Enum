@@ -22,6 +22,7 @@
 <div id="menu" class="menu" popover aria-label="Settings">
   <fieldset id="theme-choices"><legend>Theme</legend></fieldset>
   <hr>
+  <button id="credentials-open">Credentials<span class="hint who" id="menu-who"></span></button>
   <button id="about-open">About AWS Enum</button>
 </div>
 
@@ -47,9 +48,8 @@
 <dialog id="scan-dialog">
   <form id="scan-form" method="dialog">
     <h2>New scan</h2>
-    <label>AWS profile <select name="profile"></select></label>
-    <p class="hint">Profiles come from your AWS configuration on this computer. Keys are never entered here.</p>
     <p class="identity" id="identity" aria-live="polite"></p>
+    <button type="button" id="change-credentials">Change credentials</button>
     <fieldset>
       <legend>What to scan</legend>
       <label class="choice"><input type="radio" name="scope" value="account" checked> This account only</label>
@@ -58,7 +58,7 @@
     <div id="org-fields" hidden>
       <label>Role to use in each member account <input name="role" placeholder="SecurityAudit" autocomplete="off"></label>
       <label>External ID, if the role needs one <input name="external_id" autocomplete="off"></label>
-      <p class="hint">Start from the management account or a delegated administrator. Accounts without this role are listed as gaps.</p>
+      <p class="hint">Sign in to a delegated administrator account, such as your security account. AWS recommends keeping the management account for tasks that need it. Accounts without this role are listed as gaps.</p>
     </div>
     <label>Regions <input name="regions" list="region-list" placeholder="All enabled regions" autocomplete="off"></label>
     <datalist id="region-list"></datalist>
@@ -71,6 +71,28 @@
     <p class="error" id="scan-error" role="alert"></p>
     <div class="actions"><button type="button" id="cancel-dialog">Cancel</button><button type="submit" class="primary">Start scan</button></div>
   </form>
+</dialog>
+
+<dialog id="credentials-dialog" aria-labelledby="credentials-title">
+  <h2 id="credentials-title">Credentials</h2>
+  <p class="identity" id="active" aria-live="polite"></p>
+  <label class="field">AWS profile <select id="profile"></select></label>
+  <p class="hint">Profiles come from your AWS configuration on this computer. This is the recommended way.</p>
+  <div id="sso" hidden>
+    <button id="sso-login">Sign in with single sign-on</button>
+    <p class="hint" id="sso-status" aria-live="polite"></p>
+  </div>
+  <details id="paste-box">
+    <summary>Paste temporary credentials instead</summary>
+    <form id="paste-form">
+      <label class="field">Block copied from the AWS access portal
+        <textarea id="pasted" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></label>
+      <p class="hint">Use this only if you cannot use a profile. Long-lived keys are refused. The credentials stay in memory and are gone when aws-enum stops.</p>
+      <div class="actions"><button type="submit">Use these</button></div>
+    </form>
+  </details>
+  <p class="error" id="credentials-error" role="alert"></p>
+  <div class="actions"><button id="forget" hidden>Forget pasted credentials</button><button id="credentials-close" class="primary">Done</button></div>
 </dialog>
 
 <dialog id="about-dialog" aria-labelledby="about-title">
