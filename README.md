@@ -81,3 +81,7 @@ ruff check . && ruff format --check .
 ```
 
 To add a service, write a collector in `aws_enum/collect_regional.py` or `collect_global.py`, and add its API calls to `aws_enum/permissions.py`.
+
+## License
+
+AWS Enum is available under the [PolyForm Noncommercial License 1.0.0](LICENSE), the same license as Cyber Terrain Scout. If you are evaluating it for a business or planning any commercial use, confirm permission with the project owner first. This summary does not change the license.
