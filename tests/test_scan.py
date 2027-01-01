@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import boto3
+import botocore.client
 import pytest
 from botocore.exceptions import ClientError
 
@@ -233,3 +234,30 @@ def test_credential_warnings(key, caller, expected):
 
 def test_scanning_from_the_management_account_is_noted(result):
     assert any("management account" in n for n in result["notices"])
+
+
+def test_an_account_limited_to_its_home_region_is_reported_once(accounts, monkeypatch):
+    """Newer AWS accounts refuse nearly everything outside a home region, which is often not us-east-1."""
+    original = botocore.client.BaseClient._make_api_call
+
+    def limited(self, operation, parameters):
+        service, region = self.meta.service_model.service_name, self.meta.region_name
+        everywhere = ("iam", "sts", "organizations", "route53", "cloudfront")
+        if region == "us-east-2" or service in everywhere:
+            return original(self, operation, parameters)
+        message = "You are not authorized, with an explicit deny in a service control policy: arn:example"
+        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": message}}, operation)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", limited)
+    options = scanner.Options()
+    result = scanner.run(scanner.new_scan(options), options).to_dict()
+
+    account = result["accounts"][0]
+    assert result["status"] == "done"
+    assert account["regions"] == ["us-east-2"]
+    assert "us-east-1" in account["blocked"] and len(account["blocked"]) > 10
+    assert not [g for g in result["gaps"] if g["reason"] == "denied" and g["region"] in account["blocked"]]
+    summary = [g for g in result["gaps"] if g["what"] == "Regions that your organization blocks"]
+    assert len(summary) == 1 and summary[0]["count"] > 100
+    assert {c["region"] for c in result["checks"]} == {"us-east-2"}
+    assert any(a["type"] == "bucket" for a in result["assets"])  # S3 was asked through the open region

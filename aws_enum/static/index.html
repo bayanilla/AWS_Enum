@@ -89,7 +89,7 @@
     <fieldset class="ways">
       <legend>How do you sign in to AWS?</legend>
       <label><input type="radio" name="way" value="portal"><span><b>Access portal</b><br>A company page where you pick an account, often ending in awsapps.com/start</span></label>
-      <label><input type="radio" name="way" value="console"><span><b>AWS Console</b><br>The AWS website, with a user name or email and a password</span></label>
+      <label><input type="radio" name="way" value="console"><span><b>AWS Console</b><br>The AWS website, with a user name, an email or a Google, GitHub, Apple or Amazon login</span></label>
       <label id="way-profile"><input type="radio" name="way" value="profile"><span><b>A saved AWS profile</b><br>A sign-in the AWS command line already has on this computer</span></label>
     </fieldset>
 
@@ -108,9 +108,10 @@
     <form class="way" data-way="console" id="console-form" hidden>
       <ol>
         <li>Install the <a href="https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" target="_blank" rel="noopener noreferrer">AWS CLI</a>, version 2.32 or later, if you do not have it.</li>
-        <li>Open a second terminal and run this. If it asks for a Region, press Enter.
+        <li>Open a second terminal, so that AWS Enum keeps running in the first, and run this. If it asks for a Region, press Enter.
           <div class="command"><code>aws login --profile aws-enum</code><button type="button">Copy</button></div></li>
-        <li>Finish signing in in the browser window that opens.</li>
+        <li>In the browser page that opens, click the name of your account. It can be called <b>New Project</b>. Clicking it does not create anything.</li>
+        <li>Go back to the second terminal. If it offers to set the Region to your home Region, type <b>y</b>.</li>
         <li>Come back here and click <b>Connect</b>.</li>
       </ol>
       <div class="actions"><button type="submit" class="primary">Connect</button></div>
@@ -154,15 +155,18 @@
     </ol>
 
     <h3>AWS Console</h3>
-    <p>Use this if you sign in on the AWS website with a user name or email and a password.</p>
+    <p>Use this if you sign in on the AWS website with a user name, an email or a Google, GitHub, Apple or Amazon login.</p>
     <ol>
       <li>Click <b>AWS Console</b>.</li>
       <li>Install the <a href="https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" target="_blank" rel="noopener noreferrer">AWS CLI</a>, version 2.32 or later, if you do not have it.</li>
-      <li>Open a second terminal, because AWS Enum is using the first one. In VS Code, click <b>Terminal</b>, then <b>New Terminal</b>.</li>
+      <li>Open a second terminal. AWS Enum is running in the first one and stops if you close it or press Ctrl+C there. In VS Code, click <b>Terminal</b>, then <b>New Terminal</b>.</li>
       <li>Run this command. If it asks for a Region, press Enter to accept the one it suggests.
         <div class="command"><code>aws login --profile aws-enum</code><button type="button">Copy</button></div></li>
-      <li>Finish signing in in the browser window that opens.</li>
-      <li>Come back to this page and click <b>Connect</b>.</li>
+      <li>A browser page called <b>AWS sign-ins</b> opens. Click the underlined name of your account or project. A project that was never renamed is called <b>New Project</b>. Clicking it signs you in and does not create anything. If your account is not listed, click <b>New sign-in</b>.</li>
+      <li>When the browser says that your credentials were shared, close that tab and go back to the second terminal.</li>
+      <li>If the terminal says that your home Region is a different one and offers to set it, type <b>y</b> and press Enter.</li>
+      <li>If it offers to set up AWS skills or an MCP server for coding agents, type <b>n</b>. AWS Enum does not need them.</li>
+      <li>When the terminal is ready for a new command, come back to this page and click <b>Connect</b>.</li>
       <li>Check that the account is the one you mean, then click <b>Continue to scan</b>.</li>
     </ol>
     <p>If AWS refuses the sign-in, ask your administrator to attach the SignInLocalDevelopmentAccess policy to your user or role. Avoid signing in as the root user. The sign-in lasts up to 12 hours. After that, run the command again.</p>
@@ -210,6 +214,10 @@
       <dd>Long-lived keys start with AKIA and work until someone deletes them, so AWS Enum refuses them in the box. Use keys from the access portal, or the <b>AWS Console</b> way.</dd>
       <dt>AWS did not accept these credentials</dt>
       <dd>They have probably expired. Get a new block from the access portal, or sign in again.</dd>
+      <dt>AWS Enum has stopped</dt>
+      <dd>The terminal where it was running was closed or interrupted. Run <code>./start.sh</code> there again and use the new page that opens.</dd>
+      <dt>Your organization blocks some regions</dt>
+      <dd>Newer AWS accounts work in one home Region only, so this is normal. The scan covers the home Region and account-wide services.</dd>
       <dt>A lot shows as unknown</dt>
       <dd>Your role is missing permissions. <b>Gaps</b> shows what was refused.</dd>
     </dl>

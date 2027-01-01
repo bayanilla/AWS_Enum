@@ -25,7 +25,13 @@ let filters = { text: "", account: "", region: "", type: "", severity: "", publi
 
 async function api(path, body) {
   const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const response = await fetch(path, options);
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error("AWS Enum has stopped. In its terminal, run ./start.sh again and leave that terminal open. Then use the new page that opens, and close this one.");
+  }
+  if (response.status === 403) throw new Error("AWS Enum was started again, so this page is out of date. Use the page that opened then, and close this one.");
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `The local server answered ${response.status}. Is aws-enum still running?`);
   return data;
@@ -309,7 +315,7 @@ function gaps() {
   return [
     ...(notices.length ? [h("h2", {}, "How this scan was run"), ...notices.map((text) => h("p", { class: "advice" }, text))] : []),
     h("h2", {}, "Accounts"),
-    table(["Account", "Result", "Regions", "Note"], accounts.map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, states[a.status]), h("td", {}, a.regions.length), h("td", {}, a.message)))),
+    table(["Account", "Result", "Regions", "Note"], accounts.map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, states[a.status]), h("td", {}, a.regions.length), h("td", {}, a.message || (a.blocked?.length ? `Your organization blocks ${count(a.blocked.length, "more region")}` : ""))))),
     h("h2", {}, "What the scan could not see"),
     list.length ? table(["What", "Account", "Region", "Why", "Times", "AWS said"], list.map((g) => h("tr", {},
       h("td", {}, g.what), h("td", {}, names[g.account] || g.account), h("td", { class: "fixed" }, g.region), h("td", { class: "fixed" }, reasons[g.reason]), h("td", {}, g.count), h("td", { class: "muted" }, g.message))))
@@ -522,7 +528,7 @@ $("console-form").onsubmit = (event) => {
   attempt(event.target, async () => {
     const { profiles } = await api("/api/credentials");
     if (!profiles.some((p) => p.name === CONSOLE_PROFILE)) {
-      throw new Error("The sign-in has not finished yet. Run the command in step 2, finish in the browser, then click Connect.");
+      throw new Error("The sign-in has not finished yet. Run the command in step 2, answer what the terminal asks until it says the profile is updated, then click Connect.");
     }
     await choose({ profile: CONSOLE_PROFILE });
   });

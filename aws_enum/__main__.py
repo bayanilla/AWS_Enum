@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -71,6 +72,14 @@ def _scan(args) -> int:
 
 
 def _ui(args) -> int:
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", args.port)) == 0:
+            print(
+                f"Port {args.port} is in use, most likely because AWS Enum is already running in another terminal. "
+                f"Press Ctrl+C there first, or add --port {args.port + 1} to run a second copy.",
+                file=sys.stderr,
+            )
+            return 1
     store = None
     if args.demo:
         try:

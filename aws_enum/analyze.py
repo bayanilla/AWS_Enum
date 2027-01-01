@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from .context import blocked_by_organization
 from .model import Asset, Check, Finding, Gap, Scan
 
 SENSITIVE_PORTS = {
@@ -80,6 +81,7 @@ _OFF = {
 
 
 def analyze(scan: Scan, account: str) -> None:
+    _blocked_regions(scan, account)
     assets = [a for a in scan.assets.values() if a.account == account]
     groups = {a.id: a for a in assets if a.type == "security group"}
     _network_exposure(scan, assets, groups)
@@ -87,6 +89,39 @@ def analyze(scan: Scan, account: str) -> None:
     _host_access(scan, account, assets)
     _missing_sources(scan, account)
     _untagged_gap(scan, account)
+
+
+def _blocked_regions(scan: Scan, account: str) -> None:
+    """Report regions that an organization policy closes once, not as one refusal per service and region."""
+    blocked = sorted(
+        region
+        for (owner, region, what, reason), gap in scan.gaps.items()
+        if owner == account
+        and what == "EC2 instances"
+        and reason == "denied"
+        and blocked_by_organization(gap.message)
+    )
+    if not blocked:
+        return
+    record = next(a for a in scan.accounts if a.id == account)
+    record.blocked = blocked
+    record.regions = [r for r in record.regions if r not in blocked]
+    refused = [k for k in scan.gaps if k[0] == account and k[1] in blocked and k[3] == "denied"]
+    count = sum(scan.gaps.pop(key).count for key in refused)
+    scan.checks = [
+        c for c in scan.checks if not (c.account == account and c.region in blocked and c.status == "unknown")
+    ]
+    scan.add_gap(
+        Gap(
+            account,
+            blocked[0] if len(blocked) == 1 else "multiple",
+            "Regions that your organization blocks",
+            "denied",
+            f"A service control policy denies most calls in {', '.join(blocked)}. This is normal for accounts that "
+            "are limited to a home region. Anything created there before the policy applied would not be listed.",
+            count,
+        )
+    )
 
 
 def _open_rules(asset: Asset, groups: dict[str, Asset], version: int | None = None) -> list[dict]:
@@ -315,7 +350,7 @@ def _missing_sources(scan: Scan, account: str) -> None:
     for source, checks in missing.items():
         severity, title, detail, next_step = _OFF[source]
         regions = sorted(c.region for c in checks)
-        total = len(_regions(scan, account))
+        total = len({c.region for c in scan.checks if c.account == account})
         where = f"Affects {len(regions)} of {total} regions scanned: {', '.join(regions)}."
         scan.add(
             Finding(

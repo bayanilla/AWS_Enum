@@ -1,10 +1,12 @@
 import re
+import socket
 import stat
 import time
 
 import pytest
 
 from aws_enum import server
+from aws_enum.__main__ import main
 from aws_enum.store import Store, to_csv
 
 
@@ -83,3 +85,11 @@ def test_unknown_scans_are_not_found(client):
 
 def test_csv_cannot_carry_formulas():
     assert "'=HYPERLINK" in to_csv([{"name": "=HYPERLINK(1)", "tags": {"a": 1}}])
+
+
+def test_a_second_copy_says_that_the_port_is_in_use(capsys):
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        assert main(["ui", "--no-browser", "--port", str(other.getsockname()[1])]) == 1
+    assert "already running" in capsys.readouterr().err

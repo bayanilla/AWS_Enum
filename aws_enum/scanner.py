@@ -22,7 +22,7 @@ from botocore.exceptions import (
 from .analyze import analyze
 from .collect_global import GLOBAL
 from .collect_regional import REGIONAL, SOURCES, explored_resources, tagged_resources
-from .context import CLIENT_CONFIG, Context, classify
+from .context import CLIENT_CONFIG, Context, blocked_by_organization, classify
 from .model import Account, Check, Gap, Scan
 from .permissions import guard
 
@@ -219,20 +219,38 @@ def _assume(session, account: str, partition: str, home: str, options: Options):
     return assumed
 
 
+def _enabled_regions(session, partition: str, home: str) -> tuple[str, list[str], ClientError | None]:
+    """A region that answers, and the account's enabled regions.
+
+    Newer AWS accounts are limited to one home region, which can be any region, so a refusal by an
+    organization policy means asking the next one. Any other refusal would be the same everywhere.
+    """
+    first = session.region_name or home
+    refusal = None
+    for region in dict.fromkeys([first, home, *session.get_available_regions("ec2", partition)]):
+        try:
+            found = session.client("ec2", region_name=region, config=CLIENT_CONFIG).describe_regions()
+            return region, sorted(r["RegionName"] for r in found["Regions"]), None
+        except ClientError as error:
+            refusal = refusal or error
+            if not blocked_by_organization(str(error)):
+                break
+    return first, [], refusal
+
+
 def _scan_account(scan, session, account: Account, partition, home, known, wanted: list[str]) -> None:
-    ec2 = session.client("ec2", region_name=home, config=CLIENT_CONFIG)
+    open_region, enabled, error = _enabled_regions(session, partition, home)
     if wanted:
         account.regions = sorted(set(wanted))
+    elif enabled:
+        account.regions = enabled
     else:
-        try:
-            account.regions = sorted(r["RegionName"] for r in ec2.describe_regions()["Regions"])
-        except ClientError as error:
-            account.regions = sorted(session.get_available_regions("ec2", partition))
-            reason, message = classify(error)
-            scan.add_gap(Gap(account.id, "global", "Enabled regions (tried all of them)", reason, message))
+        account.regions = sorted(session.get_available_regions("ec2", partition))
+        reason, message = classify(error)
+        scan.add_gap(Gap(account.id, "global", "Enabled regions (tried all of them)", reason, message))
 
     def context(region: str) -> Context:
-        return Context(scan, session, account.id, region, partition, home, known)
+        return Context(scan, session, account.id, region, partition, home, known, open_region)
 
     first = [(context("global"), label, f) for label, f in GLOBAL.items()]
     first += [(context(r), label, f) for r in account.regions for label, f in REGIONAL.items()]
