@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aws-enum"
+version = "0.1.0"
+description = "Read-only AWS account and organization inventory, exposure and incident response visibility, with a local web UI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["boto3>=1.35", "flask>=3.0"]
+
+[project.optional-dependencies]
+demo = ["moto[all]>=5.0"]
+dev = ["moto[all]>=5.0", "pytest>=8", "ruff"]
+
+[project.scripts]
+aws-enum = "aws_enum.__main__:main"
+
+[tool.setuptools]
+packages = ["aws_enum", "aws_enum.static"]
+
+[tool.setuptools.package-data]
+aws_enum = ["static/*"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"] # the formatter sets line length; long messages stay whole
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

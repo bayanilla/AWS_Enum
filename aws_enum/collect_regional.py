@@ -1,0 +1,939 @@
+"""Collectors that run once per region. Each one lists one kind of thing and records what it sees."""
+
+from __future__ import annotations
+
+from . import policy
+from .context import Context, tag_map, text
+
+REGIONAL: dict[str, object] = {}
+
+
+def collector(service: str, label: str):
+    def register(function):
+        REGIONAL[label] = function
+        function.service = service
+        return function
+
+    return register
+
+
+def _open_rules(group: dict) -> list[dict]:
+    rules = []
+    for permission in group.get("IpPermissions", []):
+        sources = [r["CidrIp"] for r in permission.get("IpRanges", [])]
+        sources += [r["CidrIpv6"] for r in permission.get("Ipv6Ranges", [])]
+        for cidr in filter(policy.is_open_cidr, sources):
+            rules.append(
+                {
+                    "protocol": permission["IpProtocol"],
+                    "from": permission.get("FromPort"),
+                    "to": permission.get("ToPort"),
+                    "cidr": cidr,
+                }
+            )
+    return rules
+
+
+@collector("ec2", "EC2 instances")
+def instances(ctx: Context):
+    for reservation in ctx.pages(ctx.client("ec2"), "describe_instances", "Reservations"):
+        for i in reservation["Instances"]:
+            ctx.asset(
+                "ec2",
+                "instance",
+                i["InstanceId"],
+                arn=ctx.arn("ec2", f"instance/{i['InstanceId']}"),
+                tags=i.get("Tags"),
+                state=i["State"]["Name"],
+                created=i.get("LaunchTime"),
+                details={
+                    "instance_type": i.get("InstanceType"),
+                    "platform": i.get("PlatformDetails") or i.get("Platform"),
+                    "image": i.get("ImageId"),
+                    "vpc": i.get("VpcId"),
+                    "subnet": i.get("SubnetId"),
+                    "private_ip": i.get("PrivateIpAddress"),
+                    "public_ip": i.get("PublicIpAddress"),
+                    "public_dns": i.get("PublicDnsName"),
+                    "security_groups": [g["GroupId"] for g in i.get("SecurityGroups", [])],
+                    "instance_profile": (i.get("IamInstanceProfile") or {}).get("Arn"),
+                    "metadata_v2_required": (i.get("MetadataOptions") or {}).get("HttpTokens") == "required",
+                    "key_pair": i.get("KeyName"),
+                },
+            )
+    ctx.fact("instances_read", True)
+
+
+@collector("ec2", "Network interfaces")
+def interfaces(ctx: Context):
+    used_vpcs = set()
+    for n in ctx.pages(ctx.client("ec2"), "describe_network_interfaces", "NetworkInterfaces"):
+        used_vpcs.add(n.get("VpcId"))
+        addresses = n.get("PrivateIpAddresses", [])
+        public_ips = {(a.get("Association") or {}).get("PublicIp") for a in addresses}
+        public_ips.add((n.get("Association") or {}).get("PublicIp"))
+        ctx.asset(
+            "ec2",
+            "network interface",
+            n["NetworkInterfaceId"],
+            arn=ctx.arn("ec2", f"network-interface/{n['NetworkInterfaceId']}"),
+            tags=n.get("TagSet"),
+            name=n.get("Description"),
+            state=n.get("Status"),
+            details={
+                "kind": n.get("InterfaceType"),
+                "attached_to": (n.get("Attachment") or {}).get("InstanceId"),
+                "private_ips": sorted({a["PrivateIpAddress"] for a in addresses}),
+                "public_ips": sorted(filter(None, public_ips)),
+                "ipv6": [a["Ipv6Address"] for a in n.get("Ipv6Addresses", [])],
+                "security_groups": [g["GroupId"] for g in n.get("Groups", [])],
+                "vpc": n.get("VpcId"),
+                "subnet": n.get("SubnetId"),
+            },
+        )
+    ctx.fact("used_vpcs", used_vpcs)
+
+
+@collector("ec2", "Security groups")
+def security_groups(ctx: Context):
+    for g in ctx.pages(ctx.client("ec2"), "describe_security_groups", "SecurityGroups"):
+        ctx.asset(
+            "ec2",
+            "security group",
+            g["GroupId"],
+            arn=ctx.arn("ec2", f"security-group/{g['GroupId']}"),
+            tags=g.get("Tags"),
+            name=g.get("GroupName"),
+            details={
+                "description": g.get("Description"),
+                "vpc": g.get("VpcId"),
+                "open_to_internet": _open_rules(g),
+            },
+        )
+
+
+@collector("ec2", "VPCs and subnets")
+def networks(ctx: Context):
+    ec2 = ctx.client("ec2")
+    for v in ctx.pages(ec2, "describe_vpcs", "Vpcs"):
+        ctx.asset(
+            "ec2",
+            "vpc",
+            v["VpcId"],
+            arn=ctx.arn("ec2", f"vpc/{v['VpcId']}"),
+            tags=v.get("Tags"),
+            state=v.get("State"),
+            details={"cidr": v.get("CidrBlock"), "default": v.get("IsDefault")},
+        )
+    for s in ctx.pages(ec2, "describe_subnets", "Subnets"):
+        ctx.asset(
+            "ec2",
+            "subnet",
+            s["SubnetId"],
+            arn=ctx.arn("ec2", f"subnet/{s['SubnetId']}"),
+            tags=s.get("Tags"),
+            state=s.get("State"),
+            details={
+                "cidr": s.get("CidrBlock"),
+                "vpc": s.get("VpcId"),
+                "zone": s.get("AvailabilityZone"),
+                "assigns_public_ip": s.get("MapPublicIpOnLaunch"),
+            },
+        )
+
+
+@collector("ec2", "VPC flow logs")
+def flow_logs(ctx: Context):
+    logs = ctx.pages(ctx.client("ec2"), "describe_flow_logs", "FlowLogs")
+    ctx.fact("flow_logs", {f["ResourceId"] for f in logs if f.get("FlowLogStatus") == "ACTIVE"})
+
+
+@collector("ec2", "Elastic IPs")
+def addresses(ctx: Context):
+    for a in ctx.client("ec2").describe_addresses()["Addresses"]:
+        allocation = a.get("AllocationId") or a["PublicIp"]
+        ctx.asset(
+            "ec2",
+            "elastic ip",
+            allocation,
+            arn=ctx.arn("ec2", f"elastic-ip/{allocation}"),
+            tags=a.get("Tags"),
+            name=a["PublicIp"],
+            state="in use" if a.get("AssociationId") or a.get("InstanceId") else "unused",
+            details={
+                "public_ip": a["PublicIp"],
+                "attached_to": a.get("InstanceId") or a.get("NetworkInterfaceId"),
+            },
+        )
+
+
+@collector("ec2", "EBS volumes")
+def volumes(ctx: Context):
+    for v in ctx.pages(ctx.client("ec2"), "describe_volumes", "Volumes"):
+        ctx.asset(
+            "ec2",
+            "volume",
+            v["VolumeId"],
+            arn=ctx.arn("ec2", f"volume/{v['VolumeId']}"),
+            tags=v.get("Tags"),
+            state=v.get("State"),
+            created=v.get("CreateTime"),
+            details={
+                "size_gb": v.get("Size"),
+                "encrypted": v.get("Encrypted"),
+                "attached_to": [a.get("InstanceId") for a in v.get("Attachments", [])],
+            },
+        )
+
+
+@collector("ec2", "EBS snapshots")
+def snapshots(ctx: Context):
+    ec2 = ctx.client("ec2")
+    for s in ctx.pages(ec2, "describe_snapshots", "Snapshots", OwnerIds=["self"]):
+        ctx.asset(
+            "ec2",
+            "snapshot",
+            s["SnapshotId"],
+            arn=ctx.arn("ec2", f"snapshot/{s['SnapshotId']}", account=""),
+            tags=s.get("Tags"),
+            state=s.get("State"),
+            created=s.get("StartTime"),
+            details={
+                "volume": s.get("VolumeId"),
+                "size_gb": s.get("VolumeSize"),
+                "encrypted": s.get("Encrypted"),
+                "description": s.get("Description"),
+            },
+        )
+    shared = ctx.pages(ec2, "describe_snapshots", "Snapshots", OwnerIds=["self"], RestorableByUserIds=["all"])
+    for s in shared:
+        asset = ctx.scan.assets.get(ctx.arn("ec2", f"snapshot/{s['SnapshotId']}", account=""))
+        if asset:
+            asset.public = True
+            ctx.finding(
+                "critical",
+                "exposure",
+                "EBS snapshot is public",
+                "Any AWS account can copy this disk and read everything on it.",
+                "Make the snapshot private, then treat any data or keys on it as disclosed.",
+                asset,
+            )
+
+
+@collector("ec2", "Machine images")
+def images(ctx: Context):
+    for i in ctx.pages(ctx.client("ec2"), "describe_images", "Images", Owners=["self"]):
+        asset = ctx.asset(
+            "ec2",
+            "image",
+            i["ImageId"],
+            arn=ctx.arn("ec2", f"image/{i['ImageId']}", account=""),
+            tags=i.get("Tags"),
+            name=i.get("Name"),
+            state=i.get("State"),
+            created=i.get("CreationDate"),
+            public=i.get("Public"),
+            details={"platform": i.get("PlatformDetails")},
+        )
+        if asset.public:
+            ctx.finding(
+                "high",
+                "exposure",
+                "Machine image is public",
+                "Any AWS account can launch this image and read its contents.",
+                "Make the image private unless it is published on purpose.",
+                asset,
+            )
+
+
+@collector("elbv2", "Load balancers")
+def load_balancers(ctx: Context):
+    client = ctx.client("elbv2")
+    for lb in ctx.pages(client, "describe_load_balancers", "LoadBalancers"):
+        arn = lb["LoadBalancerArn"]
+
+        def listeners(arn=arn):
+            return list(ctx.pages(client, "describe_listeners", "Listeners", LoadBalancerArn=arn))
+
+        _, found = ctx.attempt("Load balancer listeners", listeners)
+        ctx.asset(
+            "elasticloadbalancing",
+            "load balancer",
+            lb["LoadBalancerName"],
+            arn=arn,
+            state=(lb.get("State") or {}).get("Code"),
+            created=lb.get("CreatedTime"),
+            details={
+                "kind": lb.get("Type"),
+                "scheme": lb.get("Scheme"),
+                "dns": lb.get("DNSName"),
+                "vpc": lb.get("VpcId"),
+                "security_groups": lb.get("SecurityGroups"),
+                "ports": sorted({li["Port"] for li in found or [] if li.get("Port")}),
+            },
+        )
+
+
+@collector("elb", "Classic load balancers")
+def classic_load_balancers(ctx: Context):
+    for lb in ctx.pages(ctx.client("elb"), "describe_load_balancers", "LoadBalancerDescriptions"):
+        name = lb["LoadBalancerName"]
+        ctx.asset(
+            "elasticloadbalancing",
+            "load balancer",
+            name,
+            arn=ctx.arn("elasticloadbalancing", f"loadbalancer/{name}"),
+            created=lb.get("CreatedTime"),
+            details={
+                "kind": "classic",
+                "scheme": lb.get("Scheme"),
+                "dns": lb.get("DNSName"),
+                "vpc": lb.get("VPCId"),
+                "security_groups": lb.get("SecurityGroups"),
+                "ports": sorted({li["Listener"]["LoadBalancerPort"] for li in lb["ListenerDescriptions"]}),
+                "instances": [i["InstanceId"] for i in lb.get("Instances", [])],
+            },
+        )
+
+
+@collector("autoscaling", "Auto Scaling groups")
+def auto_scaling(ctx: Context):
+    for g in ctx.pages(ctx.client("autoscaling"), "describe_auto_scaling_groups", "AutoScalingGroups"):
+        ctx.asset(
+            "autoscaling",
+            "auto scaling group",
+            g["AutoScalingGroupName"],
+            arn=g.get("AutoScalingGroupARN"),
+            tags=g.get("Tags"),
+            created=g.get("CreatedTime"),
+            details={
+                "size": f"{len(g.get('Instances', []))} running, {g['MinSize']} to {g['MaxSize']} allowed",
+                "instances": [i["InstanceId"] for i in g.get("Instances", [])],
+            },
+        )
+
+
+@collector("rds", "Databases")
+def databases(ctx: Context):
+    rds = ctx.client("rds")
+    for d in ctx.pages(rds, "describe_db_instances", "DBInstances"):
+        endpoint = d.get("Endpoint") or {}
+        ctx.asset(
+            "rds",
+            "database",
+            d["DBInstanceIdentifier"],
+            arn=d.get("DBInstanceArn"),
+            tags=d.get("TagList"),
+            state=d.get("DBInstanceStatus"),
+            created=d.get("InstanceCreateTime"),
+            details={
+                "engine": f"{d.get('Engine')} {d.get('EngineVersion', '')}".strip(),
+                "endpoint": endpoint.get("Address"),
+                "ports": [endpoint["Port"]] if endpoint.get("Port") else [],
+                "publicly_accessible": d.get("PubliclyAccessible"),
+                "encrypted": d.get("StorageEncrypted"),
+                "cluster": d.get("DBClusterIdentifier"),
+                "security_groups": [g["VpcSecurityGroupId"] for g in d.get("VpcSecurityGroups", [])],
+            },
+        )
+    for c in ctx.pages(rds, "describe_db_clusters", "DBClusters"):
+        ctx.asset(
+            "rds",
+            "database cluster",
+            c["DBClusterIdentifier"],
+            arn=c.get("DBClusterArn"),
+            tags=c.get("TagList"),
+            state=c.get("Status"),
+            created=c.get("ClusterCreateTime"),
+            details={
+                "engine": f"{c.get('Engine')} {c.get('EngineVersion', '')}".strip(),
+                "endpoint": c.get("Endpoint"),
+                "encrypted": c.get("StorageEncrypted"),
+                "members": [m["DBInstanceIdentifier"] for m in c.get("DBClusterMembers", [])],
+            },
+        )
+
+
+@collector("rds", "Database snapshots")
+def database_snapshots(ctx: Context):
+    rds = ctx.client("rds")
+    for prefix, arg in (("DBSnapshot", "db_snapshot"), ("DBClusterSnapshot", "db_cluster_snapshot")):
+        for s in ctx.pages(rds, f"describe_{arg}s", f"{prefix}s", SnapshotType="manual"):
+            id_ = s[f"{prefix}Identifier"]
+            asset = ctx.asset(
+                "rds",
+                "database snapshot",
+                id_,
+                arn=s.get(f"{prefix}Arn"),
+                tags=s.get("TagList"),
+                state=s.get("Status"),
+                created=s.get("SnapshotCreateTime"),
+                details={
+                    "database": s.get("DBInstanceIdentifier") or s.get("DBClusterIdentifier"),
+                    "engine": s.get("Engine"),
+                    "encrypted": s.get("Encrypted", s.get("StorageEncrypted")),
+                },
+            )
+            describe = getattr(rds, f"describe_{arg}_attributes")
+            _, result = ctx.attempt(
+                "Database snapshot sharing",
+                lambda describe=describe, prefix=prefix, id_=id_: describe(**{f"{prefix}Identifier": id_}),
+            )
+            attributes = ((result or {}).get(f"{prefix}AttributesResult") or {}).get(
+                f"{prefix}Attributes", []
+            )
+            shared = {v for a in attributes if a["AttributeName"] == "restore" for v in a["AttributeValues"]}
+            if "all" in shared:
+                asset.public = True
+                ctx.finding(
+                    "critical",
+                    "exposure",
+                    "Database snapshot is public",
+                    "Any AWS account can restore this snapshot and read the whole database.",
+                    "Make the snapshot private, then treat the data in it as disclosed.",
+                    asset,
+                )
+            ctx.report_sharing(asset, shared - {"all"})
+
+
+@collector("redshift", "Redshift clusters")
+def redshift(ctx: Context):
+    for c in ctx.pages(ctx.client("redshift"), "describe_clusters", "Clusters"):
+        endpoint = c.get("Endpoint") or {}
+        ctx.asset(
+            "redshift",
+            "data warehouse",
+            c["ClusterIdentifier"],
+            arn=ctx.arn("redshift", f"cluster:{c['ClusterIdentifier']}"),
+            tags=c.get("Tags"),
+            state=c.get("ClusterStatus"),
+            created=c.get("ClusterCreateTime"),
+            details={
+                "endpoint": endpoint.get("Address"),
+                "ports": [endpoint["Port"]] if endpoint.get("Port") else [],
+                "publicly_accessible": c.get("PubliclyAccessible"),
+                "encrypted": c.get("Encrypted"),
+                "security_groups": [g["VpcSecurityGroupId"] for g in c.get("VpcSecurityGroups", [])],
+            },
+        )
+
+
+@collector("dynamodb", "DynamoDB tables")
+def dynamodb(ctx: Context):
+    for name in ctx.pages(ctx.client("dynamodb"), "list_tables", "TableNames"):
+        ctx.asset("dynamodb", "table", name, arn=ctx.arn("dynamodb", f"table/{name}"))
+
+
+@collector("elasticache", "ElastiCache clusters")
+def elasticache(ctx: Context):
+    for c in ctx.pages(ctx.client("elasticache"), "describe_cache_clusters", "CacheClusters"):
+        ctx.asset(
+            "elasticache",
+            "cache",
+            c["CacheClusterId"],
+            arn=c.get("ARN"),
+            state=c.get("CacheClusterStatus"),
+            created=c.get("CacheClusterCreateTime"),
+            details={"engine": f"{c.get('Engine')} {c.get('EngineVersion', '')}".strip()},
+        )
+
+
+@collector("opensearch", "OpenSearch domains")
+def opensearch(ctx: Context):
+    client = ctx.client("opensearch")
+    names = [d["DomainName"] for d in client.list_domain_names().get("DomainNames", [])]
+    for start in range(0, len(names), 5):  # the API describes five at a time
+        for d in client.describe_domains(DomainNames=names[start : start + 5])["DomainStatusList"]:
+            in_vpc = bool((d.get("VPCOptions") or {}).get("VPCId"))
+            asset = ctx.asset(
+                "es",
+                "search domain",
+                d["DomainName"],
+                arn=d.get("ARN"),
+                details={
+                    "engine": d.get("EngineVersion"),
+                    "endpoint": d.get("Endpoint") or (d.get("Endpoints") or {}).get("vpc"),
+                    "in_vpc": in_vpc,
+                },
+            )
+            if not in_vpc:
+                ctx.check_policy(asset, d.get("AccessPolicies"), "critical")
+
+
+@collector("efs", "EFS file systems")
+def efs(ctx: Context):
+    for f in ctx.pages(ctx.client("efs"), "describe_file_systems", "FileSystems"):
+        ctx.asset(
+            "elasticfilesystem",
+            "file system",
+            f["FileSystemId"],
+            arn=f.get("FileSystemArn"),
+            name=f.get("Name"),
+            tags=f.get("Tags"),
+            state=f.get("LifeCycleState"),
+            created=f.get("CreationTime"),
+            details={"encrypted": f.get("Encrypted")},
+        )
+
+
+@collector("lambda", "Lambda functions")
+def functions(ctx: Context):
+    client = ctx.client("lambda")
+    for f in ctx.pages(client, "list_functions", "Functions"):
+        name = f["FunctionName"]
+        _, urls = ctx.attempt(
+            "Lambda function URLs",
+            lambda name=name: list(
+                ctx.pages(client, "list_function_url_configs", "FunctionUrlConfigs", FunctionName=name)
+            ),
+        )
+        _, result = ctx.attempt(
+            "Lambda function policies",
+            lambda name=name: client.get_policy(FunctionName=name),
+            absent=("ResourceNotFoundException",),
+        )
+        asset = ctx.asset(
+            "lambda",
+            "function",
+            name,
+            arn=f.get("FunctionArn"),
+            created=f.get("LastModified"),
+            details={
+                "runtime": f.get("Runtime"),
+                "role": f.get("Role"),
+                "vpc": (f.get("VpcConfig") or {}).get("VpcId"),
+                "urls": [f"{u['FunctionUrl']} ({u['AuthType']})" for u in urls or []],
+                # Names only. Values often hold secrets, so they are dropped here and never stored.
+                "environment_variable_names": sorted((f.get("Environment") or {}).get("Variables") or {}),
+            },
+        )
+        ctx.check_policy(asset, (result or {}).get("Policy"))
+
+
+@collector("ecs", "ECS clusters and services")
+def ecs(ctx: Context):
+    client = ctx.client("ecs")
+    for cluster in ctx.pages(client, "list_clusters", "clusterArns"):
+        ctx.asset("ecs", "container cluster", cluster.split("/")[-1], arn=cluster)
+        services = list(ctx.pages(client, "list_services", "serviceArns", cluster=cluster))
+        for start in range(0, len(services), 10):  # the API describes ten at a time
+            found = client.describe_services(cluster=cluster, services=services[start : start + 10])[
+                "services"
+            ]
+            for s in found:
+                network = (s.get("networkConfiguration") or {}).get("awsvpcConfiguration") or {}
+                ctx.asset(
+                    "ecs",
+                    "container service",
+                    s["serviceName"],
+                    arn=s["serviceArn"],
+                    state=s.get("status"),
+                    created=s.get("createdAt"),
+                    details={
+                        "cluster": cluster.split("/")[-1],
+                        "launch_type": s.get("launchType"),
+                        "running": s.get("runningCount"),
+                        "task_definition": s.get("taskDefinition"),
+                        "assigns_public_ip": network.get("assignPublicIp") == "ENABLED",
+                        "security_groups": network.get("securityGroups"),
+                    },
+                )
+
+
+@collector("eks", "EKS clusters")
+def eks(ctx: Context):
+    client = ctx.client("eks")
+    for name in ctx.pages(client, "list_clusters", "clusters"):
+        ok, result = ctx.attempt("EKS cluster details", lambda name=name: client.describe_cluster(name=name))
+        if not ok:
+            ctx.asset("eks", "kubernetes cluster", name, arn=ctx.arn("eks", f"cluster/{name}"))
+            continue
+        c = result["cluster"]
+        network = c.get("resourcesVpcConfig") or {}
+        cidrs = network.get("publicAccessCidrs") or []
+        logging = (c.get("logging") or {}).get("clusterLogging") or []
+        log_types = sorted({t for entry in logging if entry.get("enabled") for t in entry.get("types", [])})
+        open_api = bool(network.get("endpointPublicAccess")) and any(policy.is_open_cidr(c) for c in cidrs)
+        asset = ctx.asset(
+            "eks",
+            "kubernetes cluster",
+            name,
+            arn=c.get("arn"),
+            tags=c.get("tags"),
+            state=c.get("status"),
+            created=c.get("createdAt"),
+            public=open_api,
+            details={
+                "version": c.get("version"),
+                "endpoint": c.get("endpoint"),
+                "public_endpoint": network.get("endpointPublicAccess"),
+                "public_access_from": cidrs,
+                "control_plane_logs": log_types,
+                "vpc": network.get("vpcId"),
+            },
+        )
+        if open_api:
+            ctx.finding(
+                "medium",
+                "exposure",
+                "Kubernetes API is reachable from the internet",
+                "The cluster endpoint accepts connections from any address. Sign-in is still required.",
+                "Limit the public endpoint to known addresses or make it private.",
+                asset,
+            )
+        if "audit" not in log_types:
+            ctx.finding(
+                "medium",
+                "visibility",
+                "Kubernetes audit logs are off",
+                "There is no record of who did what inside this cluster.",
+                "Turn on the audit log type in the cluster's control plane logging.",
+                asset,
+            )
+
+
+@collector("ecr", "Container registries")
+def ecr(ctx: Context):
+    client = ctx.client("ecr")
+    for r in ctx.pages(client, "describe_repositories", "repositories"):
+        asset = ctx.asset(
+            "ecr",
+            "container repository",
+            r["repositoryName"],
+            arn=r.get("repositoryArn"),
+            created=r.get("createdAt"),
+            details={"uri": r.get("repositoryUri")},
+        )
+        _, result = ctx.attempt(
+            "Container repository policies",
+            lambda name=r["repositoryName"]: client.get_repository_policy(repositoryName=name),
+            absent=("RepositoryPolicyNotFoundException",),
+        )
+        ctx.check_policy(asset, (result or {}).get("policyText"))
+
+
+@collector("apigateway", "REST APIs")
+def rest_apis(ctx: Context):
+    for a in ctx.pages(ctx.client("apigateway"), "get_rest_apis", "items"):
+        kinds = (a.get("endpointConfiguration") or {}).get("types") or []
+        ctx.asset(
+            "apigateway",
+            "api",
+            a["id"],
+            arn=ctx.arn("apigateway", f"/restapis/{a['id']}", account=""),
+            name=a.get("name"),
+            tags=a.get("tags"),
+            created=a.get("createdDate"),
+            public="PRIVATE" not in kinds and not a.get("disableExecuteApiEndpoint"),
+            details={
+                "kind": "REST",
+                "endpoint_types": kinds,
+                "host": f"{a['id']}.execute-api.{ctx.region}.amazonaws.com",
+            },
+        )
+
+
+@collector("apigatewayv2", "HTTP and WebSocket APIs")
+def http_apis(ctx: Context):
+    for a in ctx.pages(ctx.client("apigatewayv2"), "get_apis", "Items"):
+        ctx.asset(
+            "apigateway",
+            "api",
+            a["ApiId"],
+            arn=ctx.arn("apigateway", f"/apis/{a['ApiId']}", account=""),
+            name=a.get("Name"),
+            tags=a.get("Tags"),
+            created=a.get("CreatedDate"),
+            public=not a.get("DisableExecuteApiEndpoint"),
+            details={"kind": a.get("ProtocolType"), "host": a.get("ApiEndpoint")},
+        )
+
+
+@collector("sqs", "SQS queues")
+def queues(ctx: Context):
+    client = ctx.client("sqs")
+    for url in ctx.pages(client, "list_queues", "QueueUrls"):
+        name = url.rsplit("/", 1)[-1]
+        asset = ctx.asset("sqs", "queue", name, arn=ctx.arn("sqs", name), details={"url": url})
+        _, result = ctx.attempt(
+            "SQS queue policies",
+            lambda url=url: client.get_queue_attributes(QueueUrl=url, AttributeNames=["Policy"]),
+        )
+        ctx.check_policy(asset, ((result or {}).get("Attributes") or {}).get("Policy"))
+
+
+@collector("sns", "SNS topics")
+def topics(ctx: Context):
+    client = ctx.client("sns")
+    for t in ctx.pages(client, "list_topics", "Topics"):
+        arn = t["TopicArn"]
+        asset = ctx.asset("sns", "topic", arn.split(":")[-1], arn=arn)
+        _, result = ctx.attempt(
+            "SNS topic policies", lambda arn=arn: client.get_topic_attributes(TopicArn=arn)
+        )
+        ctx.check_policy(asset, ((result or {}).get("Attributes") or {}).get("Policy"))
+
+
+@collector("secretsmanager", "Secrets")
+def secrets(ctx: Context):
+    client = ctx.client("secretsmanager")
+    for s in ctx.pages(client, "list_secrets", "SecretList"):
+        asset = ctx.asset(
+            "secretsmanager",
+            "secret",
+            s["Name"],
+            arn=s["ARN"],
+            tags=s.get("Tags"),
+            created=s.get("CreatedDate"),
+            details={
+                "rotation": s.get("RotationEnabled", False),
+                "last_changed": text(s.get("LastChangedDate")),
+                "last_used": text(s.get("LastAccessedDate")),
+            },
+        )
+        _, result = ctx.attempt(
+            "Secret policies", lambda arn=s["ARN"]: client.get_resource_policy(SecretId=arn)
+        )
+        ctx.check_policy(asset, (result or {}).get("ResourcePolicy"), "critical")
+
+
+@collector("kms", "Encryption keys")
+def keys(ctx: Context):
+    client = ctx.client("kms")
+    for k in ctx.pages(client, "list_keys", "Keys"):
+        ok, result = ctx.attempt("KMS key details", lambda id_=k["KeyId"]: client.describe_key(KeyId=id_))
+        if not ok:
+            ctx.asset("kms", "key", k["KeyId"], arn=k["KeyArn"])
+            continue
+        meta = result["KeyMetadata"]
+        if meta.get("KeyManager") == "AWS":
+            continue  # created and managed by AWS services, nothing for an analyst to act on
+        asset = ctx.asset(
+            "kms",
+            "key",
+            k["KeyId"],
+            arn=k["KeyArn"],
+            name=meta.get("Description"),
+            state=meta.get("KeyState"),
+            created=meta.get("CreationDate"),
+            details={"usage": meta.get("KeyUsage"), "origin": meta.get("Origin")},
+        )
+        _, result = ctx.attempt(
+            "KMS key policies",
+            lambda id_=k["KeyId"]: client.get_key_policy(KeyId=id_, PolicyName="default"),
+        )
+        ctx.check_policy(asset, (result or {}).get("Policy"))
+
+
+@collector("acm", "Certificates")
+def certificates(ctx: Context):
+    for c in ctx.pages(ctx.client("acm"), "list_certificates", "CertificateSummaryList"):
+        ctx.asset(
+            "acm",
+            "certificate",
+            c["CertificateArn"].split("/")[-1],
+            arn=c["CertificateArn"],
+            name=c.get("DomainName"),
+            state=c.get("Status"),
+            created=c.get("CreatedAt"),
+            details={
+                "expires": text(c.get("NotAfter")),
+                "in_use": c.get("InUse"),
+                "other_names": c.get("SubjectAlternativeNameSummaries"),
+            },
+        )
+
+
+@collector("cloudformation", "CloudFormation stacks")
+def stacks(ctx: Context):
+    for s in ctx.pages(ctx.client("cloudformation"), "describe_stacks", "Stacks"):
+        ctx.asset(
+            "cloudformation",
+            "stack",
+            s["StackName"],
+            arn=s.get("StackId"),
+            tags=s.get("Tags"),
+            state=s.get("StackStatus"),
+            created=s.get("CreationTime"),
+            details={"description": s.get("Description")},
+        )
+
+
+@collector("logs", "Log groups")
+def log_groups(ctx: Context):
+    for g in ctx.pages(ctx.client("logs"), "describe_log_groups", "logGroups"):
+        ctx.asset(
+            "logs",
+            "log group",
+            g["logGroupName"],
+            arn=g.get("arn", "").removesuffix(":*"),
+            details={
+                "retention_days": g.get("retentionInDays") or "never expires",
+                "stored_bytes": g.get("storedBytes"),
+            },
+        )
+
+
+# Incident response data sources. Each records a Check under its own label. When one of these collectors
+# fails, the scanner records "unknown", so a refusal never reads as "off".
+
+SOURCES = ("CloudTrail", "GuardDuty", "Config", "Security Hub", "Access Analyzer")
+
+
+@collector("cloudtrail", "CloudTrail")
+def cloudtrail(ctx: Context):
+    client = ctx.client("cloudtrail")
+    best, note = "off", "No trail is recording management events here."
+    for trail in client.describe_trails(includeShadowTrails=True)["trailList"]:
+        arn, name, home = trail["TrailARN"], trail["Name"], trail.get("HomeRegion")
+        owned = f":{ctx.account}:" in arn
+        if home == ctx.region and owned:
+            asset = ctx.asset(
+                "cloudtrail",
+                "trail",
+                name,
+                arn=arn,
+                details={
+                    "bucket": trail.get("S3BucketName"),
+                    "log_group": trail.get("CloudWatchLogsLogGroupArn"),
+                    "all_regions": trail.get("IsMultiRegionTrail"),
+                    "organization": trail.get("IsOrganizationTrail"),
+                    "log_file_validation": trail.get("LogFileValidationEnabled"),
+                },
+            )
+            if not trail.get("LogFileValidationEnabled"):
+                ctx.finding(
+                    "low",
+                    "visibility",
+                    "Trail log files are not tamper-evident",
+                    "Log file validation is off, so you cannot prove that logs were not changed.",
+                    "Turn on log file validation for the trail.",
+                    asset,
+                )
+        # A trail seen from another region is a copy, so ask the region it lives in.
+        owner = client if home in (None, ctx.region) else ctx.client("cloudtrail", home)
+        ok, status = ctx.attempt(
+            "CloudTrail status", lambda arn=arn, owner=owner: owner.get_trail_status(Name=arn)
+        )
+        if not ok:
+            if best == "off":
+                best, note = "unknown", f"Could not read the status of trail {name}."
+            continue
+        if not status.get("IsLogging"):
+            continue
+        ok, selectors = ctx.attempt(
+            "CloudTrail event selectors",
+            lambda arn=arn, owner=owner: owner.get_event_selectors(TrailName=arn),
+        )
+        coverage = _management_events(selectors) if ok else "unknown"
+        where = f"{name} writes to {trail.get('S3BucketName')}"
+        if coverage == "all":
+            best, note = "on", where
+            break
+        if coverage == "unknown":
+            best, note = "on", f"{where}. Its event types could not be read."
+        elif coverage == "some" and best != "on":
+            best, note = "partial", f"{name} records only some management events."
+    ctx.check("CloudTrail", best, note)
+
+
+def _management_events(selectors) -> str:
+    """Whether a trail records all, some or none of the management events."""
+    if not selectors.get("EventSelectors") and not selectors.get("AdvancedEventSelectors"):
+        return "all"  # a trail that was never customised records every management event
+    result = "none"
+    for s in selectors.get("EventSelectors") or []:
+        if s.get("IncludeManagementEvents", True):
+            if s.get("ReadWriteType", "All") == "All":
+                return "all"
+            result = "some"
+    for s in selectors.get("AdvancedEventSelectors") or []:
+        fields = {f["Field"]: f for f in s.get("FieldSelectors", [])}
+        if "Management" in (fields.get("eventCategory") or {}).get("Equals", []):
+            if "readOnly" not in fields:
+                return "all"
+            result = "some"
+    return result
+
+
+@collector("guardduty", "GuardDuty")
+def guardduty(ctx: Context):
+    client = ctx.client("guardduty")
+    for detector in ctx.pages(client, "list_detectors", "DetectorIds"):
+        if client.get_detector(DetectorId=detector).get("Status") == "ENABLED":
+            return ctx.check("GuardDuty", "on")
+        return ctx.check("GuardDuty", "off", "A detector exists but is suspended.")
+    ctx.check("GuardDuty", "off", "No detector in this region.")
+
+
+@collector("config", "Config")
+def config(ctx: Context):
+    client = ctx.client("config")
+    recorders = client.describe_configuration_recorders().get("ConfigurationRecorders", [])
+    statuses = client.describe_configuration_recorder_status().get("ConfigurationRecordersStatus", [])
+    if not any(s.get("recording") for s in statuses):
+        note = "A recorder exists but is stopped." if recorders else "No recorder in this region."
+        return ctx.check("Config", "off", note)
+    everything = any((r.get("recordingGroup") or {}).get("allSupported") for r in recorders)
+    ctx.check("Config", "on" if everything else "partial", "" if everything else "Only some resource types.")
+
+
+@collector("securityhub", "Security Hub")
+def security_hub(ctx: Context):
+    ok, hub = ctx.attempt(
+        "Security Hub",
+        ctx.client("securityhub").describe_hub,
+        absent=("InvalidAccessException", "ResourceNotFoundException"),
+    )
+    status = "unknown" if not ok else "on" if hub else "off"
+    ctx.check("Security Hub", status, "" if hub else "Not enabled in this region." if ok else "")
+
+
+@collector("accessanalyzer", "Access Analyzer")
+def access_analyzer(ctx: Context):
+    found = ctx.pages(ctx.client("accessanalyzer"), "list_analyzers", "analyzers")
+    active = [a["name"] for a in found if a.get("status") == "ACTIVE"]
+    note = ", ".join(active) or "None here. An organization analyzer in another account would not show."
+    ctx.check("Access Analyzer", "on" if active else "off", note)
+
+
+@collector("ssm", "Systems Manager hosts")
+def managed_hosts(ctx: Context):
+    hosts = ctx.pages(ctx.client("ssm"), "describe_instance_information", "InstanceInformationList")
+    ctx.fact("managed_hosts", {h["InstanceId"] for h in hosts if h.get("PingStatus") == "Online"})
+
+
+def tagged_resources(ctx: Context):
+    """Everything tagged that no collector above listed. Runs last so it can fill in missing tags."""
+    with ctx.scan.lock:
+        known = {_loose(a.arn): a for a in ctx.scan.assets.values() if a.arn and a.account == ctx.account}
+    for r in ctx.pages(ctx.client("resourcegroupstaggingapi"), "get_resources", "ResourceTagMappingList"):
+        arn = r["ResourceARN"]
+        tags = tag_map(r.get("Tags"))
+        asset = known.get(_loose(arn))
+        if asset:
+            if not asset.tags:
+                asset.tags = tags
+                if asset.name == asset.id and tags.get("Name"):
+                    asset.name = tags["Name"]
+            continue
+        _, _, service, region, _, resource = arn.split(":", 5)
+        kind, _, rest = resource.replace(":", "/", 1).partition("/")
+        ctx.asset(
+            service,
+            kind.replace("-", " ") if rest else "resource",
+            rest or resource,
+            arn=arn,
+            region=region or "global",
+            tags=tags,
+            details={"source": "Found by tag only. It may have been deleted recently."},
+        )
+
+
+tagged_resources.service = "resourcegroupstaggingapi"
+
+
+def _loose(arn: str) -> str:
+    """Some services leave the account out of an ARN, so compare without it."""
+    parts = arn.split(":", 5)
+    return ":".join(parts[:4] + parts[5:])

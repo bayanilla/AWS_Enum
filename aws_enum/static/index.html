@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AWS Enum</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>AWS Enum</h1>
+  <label class="scan-picker">Scan <select id="scan-select"></select></label>
+  <span class="spacer"></span>
+  <button id="new-scan" class="primary">New scan</button>
+</header>
+
+<div id="banner" class="banner" hidden></div>
+<section id="progress" class="progress" hidden aria-live="polite">
+  <div class="progress-text"><strong id="progress-title"></strong> <span id="progress-detail"></span></div>
+  <div class="track"><div id="progress-bar"></div></div>
+  <button id="stop-scan">Stop</button>
+</section>
+
+<div id="results" hidden>
+  <nav class="tabs" role="tablist" aria-label="Results"></nav>
+  <div class="filters" id="filters"></div>
+  <main id="view"></main>
+</div>
+
+<main id="empty" class="empty" hidden>
+  <h2>No scans yet</h2>
+  <p>A scan lists what is in an AWS account or organization, what the internet can reach, and which logs an incident responder would have. It only reads. It cannot change anything in AWS.</p>
+  <button id="first-scan" class="primary">Start a scan</button>
+</main>
+
+<dialog id="scan-dialog">
+  <form id="scan-form" method="dialog">
+    <h2>New scan</h2>
+    <label>AWS profile <select name="profile"></select></label>
+    <p class="hint">Profiles come from your AWS configuration on this computer. Keys are never entered here.</p>
+    <p class="identity" id="identity" aria-live="polite"></p>
+    <fieldset>
+      <legend>What to scan</legend>
+      <label class="choice"><input type="radio" name="scope" value="account" checked> This account only</label>
+      <label class="choice"><input type="radio" name="scope" value="organization"> Every account in the organization</label>
+    </fieldset>
+    <div id="org-fields" hidden>
+      <label>Role to use in each member account <input name="role" placeholder="SecurityAudit" autocomplete="off"></label>
+      <label>External ID, if the role needs one <input name="external_id" autocomplete="off"></label>
+      <p class="hint">Start from the management account or a delegated administrator. Accounts without this role are listed as gaps.</p>
+    </div>
+    <label>Regions <input name="regions" list="region-list" placeholder="All enabled regions" autocomplete="off"></label>
+    <datalist id="region-list"></datalist>
+    <p class="hint">Leave empty for all, or list some: us-east-1, eu-west-1</p>
+    <details><summary>Permissions this tool needs</summary>
+      <p class="hint">This policy lists every permission the tool can use. The AWS managed SecurityAudit policy covers most of it.</p>
+      <button type="button" id="copy-policy">Copy policy</button>
+      <pre id="policy"></pre>
+    </details>
+    <p class="error" id="scan-error" role="alert"></p>
+    <div class="actions"><button type="button" id="cancel-dialog">Cancel</button><button type="submit" class="primary">Start scan</button></div>
+  </form>
+</dialog>
+
+<dialog id="asset-dialog" class="drawer"><div id="asset-body"></div></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>
