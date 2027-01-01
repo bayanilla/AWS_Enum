@@ -1,0 +1,235 @@
+from datetime import datetime, timedelta, timezone
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+
+from aws_enum import collect_global, context, demo, scanner
+from aws_enum.analyze import _untagged_gap
+from aws_enum.collect_global import _unused
+from aws_enum.collect_regional import SOURCES, explored_resources
+from aws_enum.model import Account, Scan
+
+
+def found(result, title, account=None):
+    return {
+        f["asset_name"] for f in result["findings"] if f["title"] == title and account in (None, f["account"])
+    }
+
+
+def status(result, account, region, source):
+    return next(
+        c["status"]
+        for c in result["checks"]
+        if (c["account"], c["region"], c["source"]) == (account, region, source)
+    )
+
+
+def test_covers_every_account(result, accounts):
+    assert result["status"] == "done"
+    assert {a["id"]: a["status"] for a in result["accounts"]} == dict.fromkeys(accounts.values(), "done")
+    assert {a["account"] for a in result["assets"]} == set(accounts.values())
+
+
+def test_only_simulator_limits_are_gaps(result):
+    # Anything else here is a collector that broke.
+    allowed = {"Access Analyzer", "Systems Manager hosts", "Lambda function URLs", "Resource Explorer"}
+    assert {g["what"] for g in result["gaps"]} <= allowed
+
+
+def test_inventory(result):
+    names = {(a["type"], a["name"]) for a in result["assets"]}
+    assert {
+        ("instance", "billing-worker"),
+        ("bucket", "example-prod-invoices"),
+        ("database", "billing"),
+        ("table", "orders"),
+        ("secret", "billing/database"),
+        ("function", "webhook"),
+        ("user", "alex"),
+        ("dns record", "www.example.com"),
+        ("queue", "jobs"),
+    } <= names
+
+
+def test_tags_reach_assets_whose_list_call_omits_them(result):
+    assert next(a for a in result["assets"] if a["name"] == "jobs")["tags"] == {"Owner": "data-team"}
+
+
+def test_exposure(result):
+    assert found(result, "Instance is open to the internet") == {"bastion-01", "test-desktop", "web-01"}
+    assert found(result, "S3 bucket is public") == {"example-prod-website", "example-prod-invoices"}
+    assert found(result, "Function policy is open to everyone") == {"webhook"}
+    assert found(result, "Unused security group is open to the internet") == {"old-database"}
+    assert found(result, "Role trusts an outside account") == {"vendor-monitoring"}
+    assert found(result, "Administrator signs in without MFA") == {"alex"}
+    assert len(found(result, "EBS snapshot is public")) == 1
+    public = {a["name"] for a in result["assets"] if a["public"] and a["type"] in ("instance", "database")}
+    assert public == {"bastion-01", "web-01", "test-desktop"}
+
+
+def test_visibility(result, accounts):
+    management, production = accounts["management"], accounts["production"]
+    assert status(result, management, "eu-west-1", "CloudTrail") == "on"  # recorded by a trail in us-east-1
+    assert status(result, management, "us-east-1", "GuardDuty") == "on"
+    assert status(result, production, "us-east-1", "CloudTrail") == "off"
+    assert status(result, production, "us-east-1", "VPC flow logs") == "off"
+    assert status(result, production, "eu-west-1", "VPC flow logs") == "n/a"
+    assert status(result, production, "us-east-1", "Host access") == "unknown"
+
+
+def test_secret_values_are_not_kept(result):
+    assert "do-not-show-this" not in str(result)
+    function = next(a for a in result["assets"] if a["name"] == "webhook")
+    assert function["details"]["environment_variable_names"] == ["API_TOKEN"]
+
+
+def test_refused_calls_are_unknown_and_never_off(accounts, monkeypatch):
+    def refuse(self, service, region=None):
+        raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "Anything")
+
+    monkeypatch.setattr(context.Context, "client", refuse)
+    options = scanner.Options(regions=["us-east-1"])
+    result = scanner.run(scanner.new_scan(options), options).to_dict()
+    assert result["status"] == "done"
+    assert {c["status"] for c in result["checks"]} == {"unknown"}
+    assert {c["source"] for c in result["checks"]} == {*SOURCES, "VPC flow logs", "Host access"}
+    assert {g["reason"] for g in result["gaps"]} == {"denied"}
+    assert not result["findings"]
+
+
+def test_account_that_refuses_the_role_is_reported_and_others_continue(accounts, monkeypatch):
+    original = scanner._assume
+
+    def assume(session, account, *rest):
+        if account == accounts["production"]:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "AssumeRole")
+        return original(session, account, *rest)
+
+    monkeypatch.setattr(scanner, "_assume", assume)
+    monkeypatch.setattr(scanner, "GLOBAL", {})
+    monkeypatch.setattr(scanner, "REGIONAL", {})
+    options = scanner.Options(organization=True, role=demo.ROLE, regions=["us-east-1"])
+    result = scanner.run(scanner.new_scan(options), options).to_dict()
+    states = {a["id"]: a["status"] for a in result["accounts"]}
+    assert states[accounts["production"]] == "failed"
+    assert states[accounts["development"]] == "done"
+    assert ("Whole account", "denied") in {(g["what"], g["reason"]) for g in result["gaps"]}
+
+
+def test_options_are_checked():
+    for options in (
+        scanner.Options(organization=True),
+        scanner.Options(role="bad role!"),
+        scanner.Options(regions=["../x"]),
+    ):
+        with pytest.raises(scanner.ScanError):
+            options.validate()
+
+
+def test_unknown_profile_is_explained(accounts):
+    with pytest.raises(scanner.ScanError, match="no AWS profile"):
+        scanner.open_session("does-not-exist")
+    assert boto3.Session().region_name == "us-east-1"
+
+
+class FakeExplorer:
+    """Stands in for Resource Explorer, which moto does not simulate."""
+
+    def __init__(self, state=None, view=""):
+        self.state, self.view, self.calls = state, view, []
+
+    def get_index(self):
+        self.calls.append("get_index")
+        if not self.state:
+            raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "none"}}, "GetIndex")
+        return {"State": self.state}
+
+    def get_default_view(self):
+        self.calls.append("get_default_view")
+        return {"ViewArn": self.view} if self.view else {}
+
+    def get_paginator(self, operation):
+        self.calls.append(operation)
+        return self
+
+    def paginate(self, ViewArn, PaginationConfig):
+        assert ViewArn == self.view
+        assert PaginationConfig["PageSize"] < 1000
+
+        def item(arn, account="111111111111", region="us-east-1"):
+            return {"Arn": arn, "OwningAccountId": account, "Region": region}
+
+        return [
+            {
+                "Resources": [
+                    item("arn:aws:kinesis:us-east-1:111111111111:stream/clicks"),
+                    item("arn:aws:sqs:us-east-1:111111111111:known"),
+                    item("arn:aws:kinesis:eu-west-1:111111111111:stream/elsewhere", region="eu-west-1"),
+                    item("arn:aws:kinesis:us-east-1:222222222222:stream/other", account="222222222222"),
+                ]
+            }
+        ]
+
+
+def explore(monkeypatch, explorer):
+    scan = Scan("test", {})
+    scan.accounts = [Account("111111111111", regions=["us-east-1"])]
+    ctx = context.Context(scan, None, "111111111111", "us-east-1", "aws", "us-east-1", {"111111111111"})
+    monkeypatch.setattr(ctx, "client", lambda service, region=None: explorer)
+    ctx.asset("sqs", "queue", "known", arn="arn:aws:sqs:us-east-1:111111111111:known")
+    explored_resources(ctx)
+    _untagged_gap(scan, "111111111111")
+    return scan
+
+
+def test_resource_explorer_adds_what_nothing_else_listed(monkeypatch):
+    scan = explore(monkeypatch, FakeExplorer("ACTIVE", "arn:view"))
+    assert {a.name for a in scan.assets.values()} == {"known", "clicks"}
+    assert not scan.gaps
+
+
+@pytest.mark.parametrize(
+    "explorer", [FakeExplorer(), FakeExplorer("CREATING", "arn:view"), FakeExplorer("ACTIVE")]
+)
+def test_resource_explorer_is_never_set_up_by_a_scan(monkeypatch, explorer):
+    scan = explore(monkeypatch, explorer)
+    assert "list_resources" not in explorer.calls  # this call would create an index
+    assert [g.reason for g in scan.gaps.values()] == ["not set up"]
+
+
+def test_unused_needs_age_and_no_recent_use():
+    now = datetime.now(timezone.utc)
+    old, recent = now - timedelta(days=200), now - timedelta(days=5)
+    assert _unused(old, None)
+    assert _unused(old, old)
+    assert not _unused(old, recent)
+    assert not _unused(recent, None)
+
+
+def test_unused_identities_are_reported(accounts, monkeypatch):
+    monkeypatch.setattr(collect_global, "UNUSED_DAYS", -1)  # the simulated identities are new
+    monkeypatch.setattr(scanner, "REGIONAL", {})
+    options = scanner.Options(organization=True, role=demo.ROLE, regions=["us-east-1"])
+    result = scanner.run(scanner.new_scan(options), options).to_dict()
+    assert found(result, "Access key has not been used in -1 days") == {"deploy-bot"}
+    assert found(result, "Console password has not been used in -1 days") == {"alex"}
+    assert {"vendor-monitoring", "ci-deploy"} <= found(result, "Role has not been used in -1 days")
+
+
+@pytest.mark.parametrize(
+    ("key", "caller", "expected"),
+    [
+        ("ASIAEXAMPLE", "arn:aws:sts::111111111111:assumed-role/audit/me", []),
+        ("AKIAEXAMPLE", "arn:aws:iam::111111111111:user/me", ["long-lived"]),
+        ("AKIAEXAMPLE", "arn:aws:iam::111111111111:root", ["root user", "long-lived"]),
+    ],
+)
+def test_credential_warnings(key, caller, expected):
+    warnings = scanner.credential_warnings(boto3.Session(key, "secret"), caller)
+    assert len(warnings) == len(expected)
+    assert all(word in warning for word, warning in zip(expected, warnings, strict=True))
+
+
+def test_scanning_from_the_management_account_is_noted(result):
+    assert any("management account" in n for n in result["notices"])

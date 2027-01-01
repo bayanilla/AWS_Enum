@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" data-theme="graphite">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AWS Enum</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/themes.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>AWS Enum</h1>
+  <label class="scan-picker">Scan <select id="scan-select"></select></label>
+  <span class="spacer"></span>
+  <button id="new-scan" class="primary">New scan</button>
+  <button id="gear" class="gear" popovertarget="menu" aria-label="Settings" title="Settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M10.2 2.8h3.6l.5 2.7 1.9 1.1 2.6-.9 1.8 3.1-2.1 1.8v2.8l2.1 1.8-1.8 3.1-2.6-.9-1.9 1.1-.5 2.7h-3.6l-.5-2.7-1.9-1.1-2.6.9-1.8-3.1 2.1-1.8v-2.8L3.4 8.8l1.8-3.1 2.6.9 1.9-1.1z"/></svg>
+  </button>
+</header>
+
+<div id="menu" class="menu" popover aria-label="Settings">
+  <fieldset id="theme-choices"><legend>Theme</legend></fieldset>
+  <hr>
+  <button id="credentials-open">Credentials<span class="hint who" id="menu-who"></span></button>
+  <button id="about-open">About AWS Enum</button>
+</div>
+
+<div id="banner" class="banner" hidden></div>
+<section id="progress" class="progress" hidden aria-live="polite">
+  <div class="progress-text"><strong id="progress-title"></strong> <span id="progress-detail"></span></div>
+  <div class="track"><div id="progress-bar"></div></div>
+  <button id="stop-scan">Stop</button>
+</section>
+
+<div id="results" hidden>
+  <nav class="tabs" role="tablist" aria-label="Results"></nav>
+  <div class="filters" id="filters"></div>
+  <main id="view"></main>
+</div>
+
+<main id="empty" class="empty" hidden>
+  <h2>No scans yet</h2>
+  <p>A scan lists what is in an AWS account or organization, what the internet can reach, and which logs an incident responder would have. It only reads. It cannot change anything in AWS.</p>
+  <button id="first-scan" class="primary">Start a scan</button>
+</main>
+
+<dialog id="scan-dialog">
+  <form id="scan-form" method="dialog">
+    <h2>New scan</h2>
+    <p class="identity" id="identity" aria-live="polite"></p>
+    <button type="button" id="change-credentials">Change credentials</button>
+    <fieldset>
+      <legend>What to scan</legend>
+      <label class="choice"><input type="radio" name="scope" value="account" checked> This account only</label>
+      <label class="choice"><input type="radio" name="scope" value="organization"> Every account in the organization</label>
+    </fieldset>
+    <div id="org-fields" hidden>
+      <label>Role to use in each member account <input name="role" placeholder="SecurityAudit" autocomplete="off"></label>
+      <label>External ID, if the role needs one <input name="external_id" autocomplete="off"></label>
+      <p class="hint">Sign in to a delegated administrator account, such as your security account. AWS recommends keeping the management account for tasks that need it. Accounts without this role are listed as gaps.</p>
+    </div>
+    <label>Regions <input name="regions" list="region-list" placeholder="All enabled regions" autocomplete="off"></label>
+    <datalist id="region-list"></datalist>
+    <p class="hint">Leave empty for all, or list some: us-east-1, eu-west-1</p>
+    <details><summary>Permissions this tool needs</summary>
+      <p class="hint">This policy lists every permission the tool can use. The AWS managed SecurityAudit policy covers most of it.</p>
+      <button type="button" id="copy-policy">Copy policy</button>
+      <pre id="policy"></pre>
+    </details>
+    <p class="error" id="scan-error" role="alert"></p>
+    <div class="actions"><button type="button" id="cancel-dialog">Cancel</button><button type="submit" class="primary">Start scan</button></div>
+  </form>
+</dialog>
+
+<dialog id="credentials-dialog" aria-labelledby="credentials-title">
+  <h2 id="credentials-title">Credentials</h2>
+  <p class="identity" id="active" aria-live="polite"></p>
+  <label class="field">AWS profile <select id="profile"></select></label>
+  <p class="hint">Profiles come from your AWS configuration on this computer. This is the recommended way.</p>
+  <div id="sso" hidden>
+    <button id="sso-login">Sign in with single sign-on</button>
+    <p class="hint" id="sso-status" aria-live="polite"></p>
+  </div>
+  <details id="paste-box">
+    <summary>Paste temporary credentials instead</summary>
+    <form id="paste-form">
+      <label class="field">Block copied from the AWS access portal
+        <textarea id="pasted" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" required></textarea></label>
+      <p class="hint">Use this only if you cannot use a profile. Long-lived keys are refused. The credentials stay in memory and are gone when aws-enum stops.</p>
+      <div class="actions"><button type="submit">Use these</button></div>
+    </form>
+  </details>
+  <p class="error" id="credentials-error" role="alert"></p>
+  <div class="actions"><button id="forget" hidden>Forget pasted credentials</button><button id="credentials-close" class="primary">Done</button></div>
+</dialog>
+
+<dialog id="about-dialog" aria-labelledby="about-title">
+  <h2 id="about-title">About AWS Enum</h2>
+  <p class="muted">Version <span id="version"></span></p>
+  <p>Shows an analyst what is in an AWS account or organization, what the internet can reach, and which logs an incident responder would have.</p>
+  <p>It only reads from AWS. Any call that is not on its read-only list is refused before it is sent. Use it on accounts you own or are authorized to review.</p>
+  <p>Results stay on this computer, in <code id="folder"></code>.</p>
+  <p><a href="https://github.com/bayanilla/AWS_Enum" target="_blank" rel="noopener noreferrer">Source and documentation on GitHub</a></p>
+  <p>Copyright © 2027 Luis Bayanilla. Available under the <a href="https://polyformproject.org/licenses/noncommercial/1.0.0" target="_blank" rel="noopener noreferrer">PolyForm Noncommercial License 1.0.0</a>.</p>
+  <form method="dialog" class="actions"><button>Close</button></form>
+</dialog>
+
+<dialog id="asset-dialog" class="drawer"><div id="asset-body"></div></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>

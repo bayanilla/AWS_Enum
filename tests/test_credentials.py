@@ -1,0 +1,126 @@
+import json
+import stat
+import time
+
+import pytest
+
+from aws_enum import credentials, scanner, server
+from aws_enum.credentials import Credentials, parse, sso_profile
+from aws_enum.store import Store
+
+KEY, SECRET, TOKEN = "ASIAEXAMPLE", "abc/def+ghi", "IQoJb3JpZ2lu//token+part=="
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'export AWS_ACCESS_KEY_ID="{KEY}"\nexport AWS_SECRET_ACCESS_KEY="{SECRET}"\nexport AWS_SESSION_TOKEN="{TOKEN}"',
+        f"SET AWS_ACCESS_KEY_ID={KEY}\r\nSET AWS_SECRET_ACCESS_KEY={SECRET}\r\nSET AWS_SESSION_TOKEN={TOKEN}",
+        f'$Env:AWS_ACCESS_KEY_ID="{KEY}"\n$Env:AWS_SECRET_ACCESS_KEY="{SECRET}"\n$Env:AWS_SESSION_TOKEN="{TOKEN}"',
+        f"[1_Audit]\naws_access_key_id = {KEY}\naws_secret_access_key = {SECRET}\naws_session_token = {TOKEN}",
+        json.dumps({"Version": 1, "AccessKeyId": KEY, "SecretAccessKey": SECRET, "SessionToken": TOKEN}),
+        json.dumps({"Credentials": {"AccessKeyId": KEY, "SecretAccessKey": SECRET, "SessionToken": TOKEN}}),
+    ],
+)
+def test_reads_every_format_aws_hands_out(text):
+    assert parse(text) == {"key": KEY, "secret": SECRET, "token": TOKEN}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "hello",
+        "[]",
+        f"aws_access_key_id={KEY}",
+        f"aws_access_key_id={KEY}\naws_secret_access_key={SECRET}",
+        f"aws_access_key_id=AKIAEXAMPLE\naws_secret_access_key={SECRET}\naws_session_token={TOKEN}",
+    ],
+)
+def test_refuses_anything_but_temporary_credentials(text):
+    with pytest.raises(scanner.ScanError) as error:
+        parse(text)
+    assert SECRET not in str(error.value)
+
+
+def test_finds_single_sign_on_behind_a_profile():
+    settings = {
+        "portal": {"sso_session": "work"},
+        "audit": {"role_arn": "x", "source_profile": "portal"},
+        "keys": {"aws_access_key_id": "x"},
+        "loop": {"source_profile": "loop"},
+    }
+    assert sso_profile("portal", settings) == "portal"
+    assert sso_profile("audit", settings) == "portal"
+    assert not sso_profile("keys", settings)
+    assert not sso_profile("loop", settings)
+    assert not sso_profile("", settings)
+
+
+@pytest.fixture
+def client(accounts, tmp_path):
+    client = server.create_app(Store(tmp_path), key="k").test_client()
+    client.get("/?key=k")
+    return client
+
+
+def test_pasted_credentials_are_used_but_never_shown_or_saved(client, tmp_path):
+    text = f"aws_access_key_id={KEY}\naws_secret_access_key={SECRET}\naws_session_token={TOKEN}"
+    response = client.post("/api/credentials", json={"pasted": text})
+    assert response.status_code == 200
+    assert response.json["pasted"] is True
+    scan_id = client.post("/api/scans", json={"regions": ["us-east-1"]}).json["id"]
+    path = tmp_path / f"{scan_id}.json"
+    deadline = time.time() + 60
+    while not path.exists() or client.get(f"/api/scans/{scan_id}/progress").json["status"] == "running":
+        assert time.time() < deadline
+        time.sleep(0.1)
+    time.sleep(0.2)
+    seen = response.text + client.get("/api/identity").text + path.read_text() + client.get("/api/scans").text
+    for private in (KEY, SECRET, TOKEN):
+        assert private not in seen
+    assert json.loads(path.read_text())["options"]["profile"] == "pasted credentials"
+    assert client.post("/api/credentials/forget").json["pasted"] is False
+
+
+def test_rejected_credentials_are_not_kept():
+    def reject(session):
+        raise scanner.ScanError("no")
+
+    chosen = Credentials()
+    with pytest.raises(scanner.ScanError):
+        chosen.paste(
+            f"aws_access_key_id={KEY}\naws_secret_access_key={SECRET}\naws_session_token={TOKEN}", reject
+        )
+    assert chosen.label == ""
+
+
+def test_unknown_profile_is_refused(client):
+    response = client.post("/api/credentials", json={"profile": "missing"})
+    assert response.status_code == 400
+    assert client.get("/api/credentials").json["profile"] == ""
+
+
+def test_login_runs_the_aws_cli_for_the_sso_profile(tmp_path, monkeypatch):
+    fake = tmp_path / "aws"
+    fake.write_text('#!/bin/sh\necho "called with $*"\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(credentials.shutil, "which", lambda name: str(fake))
+    monkeypatch.setattr(credentials, "_profile_settings", lambda: {"default": {"sso_session": "work"}})
+    chosen = Credentials()
+    chosen.login()
+    deadline = time.time() + 10
+    while chosen.login_status()["status"] == "running":
+        assert time.time() < deadline
+        time.sleep(0.02)
+    assert chosen.login_status() == {"status": "done", "output": "called with sso login --profile=default\n"}
+
+
+def test_login_needs_a_single_sign_on_profile_and_the_cli(monkeypatch):
+    monkeypatch.setattr(credentials, "_profile_settings", lambda: {})
+    with pytest.raises(scanner.ScanError, match="does not use single sign-on"):
+        Credentials().login()
+    monkeypatch.setattr(credentials, "_profile_settings", lambda: {"default": {"sso_session": "work"}})
+    monkeypatch.setattr(credentials.shutil, "which", lambda name: None)
+    with pytest.raises(scanner.ScanError, match="not installed"):
+        Credentials().login()

@@ -1,0 +1,196 @@
+"""What a collector works with: clients for one account and region, and ways to record what it finds."""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+
+from botocore.config import Config
+from botocore.exceptions import ClientError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
+
+from . import policy
+from .model import Asset, Check, Finding, Gap, Scan
+
+CLIENT_CONFIG = Config(
+    connect_timeout=5,
+    read_timeout=30,
+    retries={"mode": "standard", "max_attempts": 5},
+    user_agent_extra="aws-enum",
+)
+_DENIED = ("AccessDenied", "Unauthorized", "NotAuthorized", "AuthorizationError", "Forbidden")
+_client_lock = threading.Lock()  # creating clients from a shared boto3 session is not thread safe
+
+
+def classify(error: Exception) -> tuple[str, str]:
+    """Turn an exception into a gap reason and a short message."""
+    if isinstance(error, ClientError):
+        detail = error.response.get("Error", {})
+        code = detail.get("Code", "")
+        reason = "denied" if any(word in code for word in _DENIED) else "error"
+        return reason, f"{code}: {detail.get('Message', '')}"[:400]
+    if isinstance(error, EndpointConnectionError | ConnectTimeoutError | ReadTimeoutError):
+        return "unreachable", str(error)[:400]
+    return "error", f"{type(error).__name__}: {error}"[:400]
+
+
+def tag_map(tags) -> dict[str, str]:
+    """Normalise the tag shapes AWS uses (Key/Value, key/value, TagKey/TagValue, plain map)."""
+    if isinstance(tags, dict):
+        return dict(tags)
+    result = {}
+    for tag in tags or []:
+        key = tag.get("Key") or tag.get("key") or tag.get("TagKey")
+        if key:
+            result[key] = tag.get("Value") or tag.get("value") or tag.get("TagValue") or ""
+    return result
+
+
+def text(value) -> str:
+    if value is None:
+        return ""
+    return value.isoformat() if isinstance(value, datetime) else str(value)
+
+
+class Context:
+    def __init__(
+        self,
+        scan: Scan,
+        session,
+        account: str,
+        region: str,
+        partition: str,
+        home_region: str,
+        known: set[str],
+    ):
+        self.scan = scan
+        self.session = session
+        self.account = account
+        self.partition = partition
+        self.home_region = home_region
+        self.known_accounts = known
+        # Where API calls go, and the region recorded on results ("global" for account-wide collectors).
+        self.call_region = home_region if region == "global" else region
+        self.region = region
+
+    def client(self, service: str, region: str | None = None):
+        with _client_lock:
+            return self.session.client(service, region_name=region or self.call_region, config=CLIENT_CONFIG)
+
+    def pages(self, client, operation: str, key: str, **kwargs):
+        """Yield every item under `key` from a list call, following pagination."""
+        if client.can_paginate(operation):
+            for page in client.get_paginator(operation).paginate(**kwargs):
+                yield from page.get(key) or []
+        else:
+            yield from getattr(client, operation)(**kwargs).get(key) or []
+
+    def arn(
+        self, service: str, resource: str, *, region: str | None = None, account: str | None = None
+    ) -> str:
+        region = self.region if region is None else region
+        account = self.account if account is None else account
+        return f"arn:{self.partition}:{service}:{'' if region == 'global' else region}:{account}:{resource}"
+
+    def attempt(self, what: str, call, absent: tuple[str, ...] = ()) -> tuple[bool, object]:
+        """Run a follow-up call for one resource.
+
+        Returns (True, result), or (True, None) when AWS answers with one of the `absent` error codes,
+        or (False, None) after recording a gap. Callers must not read False as "not configured".
+        """
+        try:
+            return True, call()
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in absent:
+                return True, None
+            self.gap(what, error)
+        except Exception as error:  # one odd resource must not end the collector
+            self.gap(what, error)
+        return False, None
+
+    def gap(self, what: str, error: Exception) -> None:
+        reason, message = classify(error)
+        self.scan.add_gap(Gap(self.account, self.region, what, reason, message))
+
+    def fact(self, name: str, value) -> None:
+        with self.scan.lock:
+            self.scan.facts[(self.account, self.region, name)] = value
+
+    def asset(
+        self, service: str, type_: str, id_: str, *, region: str | None = None, tags=None, **fields
+    ) -> Asset:
+        details = {
+            k: v for k, v in (fields.pop("details", None) or {}).items() if v not in (None, "", [], {})
+        }
+        tags = tag_map(tags)
+        return self.scan.add_asset(
+            Asset(
+                account=self.account,
+                region=region or self.region,
+                service=service,
+                type=type_,
+                id=id_,
+                arn=fields.get("arn") or "",
+                name=fields.get("name") or tags.get("Name") or id_,
+                state=text(fields.get("state")),
+                created=text(fields.get("created")),
+                public=bool(fields.get("public")),
+                tags=tags,
+                details=details,
+            )
+        )
+
+    def finding(
+        self,
+        severity: str,
+        category: str,
+        title: str,
+        detail: str,
+        next_step: str,
+        asset: Asset | None = None,
+    ):
+        self.scan.add(
+            Finding(
+                severity,
+                category,
+                title,
+                detail,
+                next_step,
+                self.account,
+                asset.region if asset else self.region,
+                asset.key if asset else "",
+                asset.name if asset else "",
+            )
+        )
+
+    def check(self, source: str, status: str, note: str = "") -> None:
+        self.scan.add(Check(self.account, self.region, source, status, note))
+
+    def check_policy(self, asset: Asset, document, severity: str = "high") -> bool:
+        """Report a resource policy that is open to everyone or shared with an unknown account."""
+        open_statements = policy.public_statements(document)
+        if open_statements:
+            asset.public = True
+            allowed = ", ".join(policy.actions(open_statements)[:6])
+            self.finding(
+                severity,
+                "exposure",
+                f"{asset.type.capitalize()} policy is open to everyone",
+                f"The resource policy lets any AWS principal use: {allowed}.",
+                "Name the accounts that need access, or add a condition such as aws:PrincipalOrgID.",
+                asset,
+            )
+        self.report_sharing(asset, policy.external_accounts(document, self.known_accounts))
+        return bool(open_statements)
+
+    def report_sharing(self, asset: Asset, accounts) -> None:
+        accounts = sorted(set(accounts) - self.known_accounts)
+        if accounts:
+            asset.details["shared_with"] = accounts
+            self.finding(
+                "low",
+                "exposure",
+                f"{asset.type.capitalize()} is shared with an outside account",
+                f"Access is granted to {', '.join(accounts)}, which this scan does not recognise as yours.",
+                "Confirm who owns the account and that the access is still needed.",
+                asset,
+            )
