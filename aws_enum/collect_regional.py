@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from . import network_path, policy
 from .context import Context, tag_map, text
+from .model import Asset
 
 REGIONAL: dict[str, object] = {}
 
@@ -1072,19 +1073,20 @@ def _unlisted(ctx: Context):
         known = {_loose(a.arn): a for a in ctx.scan.assets.values() if a.arn and a.account == ctx.account}
         ignored = ctx.scan.facts.get((ctx.account, ctx.region, "aws_managed_keys"), set())
 
-    def record(arn: str, tags: dict, source: str) -> None:
+    def record(arn: str, tags: dict, source: str) -> Asset | None:
+        """Return the asset when it is new."""
         asset = known.get(_loose(arn))
         if asset:
             if not asset.tags:
                 asset.tags = tags
                 if asset.name == asset.id and tags.get("Name"):
                     asset.name = tags["Name"]
-            return
+            return None
         if arn in ignored:
-            return
+            return None
         _, _, service, region, _, resource = arn.split(":", 5)
         kind, _, rest = resource.replace(":", "/", 1).partition("/")
-        ctx.asset(
+        return ctx.asset(
             service,
             kind.replace("-", " ") if rest else "resource",
             rest or resource,
@@ -1097,13 +1099,51 @@ def _unlisted(ctx: Context):
     return record
 
 
+def _check_instances(ctx: Context, found: list[Asset | None]) -> None:
+    """Tell deleted instances from live ones among resources that only another service listed.
+
+    AWS can keep the tags of a deleted instance for a while. An instance can also start after EC2 was listed,
+    so ask EC2 again about each one before calling it deleted.
+    """
+    if (ctx.account, ctx.region, "instances_read") not in ctx.scan.facts:
+        return  # EC2 could not be read, so there is nothing to compare with
+    missing = {
+        a.id: a for a in found if a and (a.service, a.type, a.region) == ("ec2", "instance", ctx.region)
+    }
+    ids = sorted(missing)
+    for start in range(0, len(ids), 200):  # AWS accepts 200 values in a filter
+        wanted = ids[start : start + 200]
+        # A filter leaves out IDs that do not exist. Asking for them by InstanceIds would be an error.
+        ok, reservations = ctx.attempt(
+            "EC2 instances found by tag only",
+            lambda wanted=wanted: list(
+                ctx.pages(
+                    ctx.client("ec2"),
+                    "describe_instances",
+                    "Reservations",
+                    Filters=[{"Name": "instance-id", "Values": wanted}],
+                )
+            ),
+        )
+        if not ok:
+            continue
+        states = {i["InstanceId"]: i["State"]["Name"] for r in reservations for i in r["Instances"]}
+        for id_ in wanted:
+            asset = missing[id_]
+            asset.state = states.get(id_, "deleted")
+            asset.details["source"] = (
+                "Started while the scan was running, so its details are missing. Scan again to see them."
+                if id_ in states and not asset.gone
+                else "Deleted. EC2 no longer has it, but AWS still lists it elsewhere, which can last a while."
+            )
+
+
 def tagged_resources(ctx: Context):
     """Everything tagged that no collector above listed. Runs after them so it can fill in missing tags."""
     record = _unlisted(ctx)
-    for r in ctx.pages(ctx.client("resourcegroupstaggingapi"), "get_resources", "ResourceTagMappingList"):
-        record(
-            r["ResourceARN"], tag_map(r.get("Tags")), "Found by tag only. It may have been deleted recently."
-        )
+    source = "Found by tag only. It may have been deleted recently."
+    pages = ctx.pages(ctx.client("resourcegroupstaggingapi"), "get_resources", "ResourceTagMappingList")
+    _check_instances(ctx, [record(r["ResourceARN"], tag_map(r.get("Tags")), source) for r in pages])
 
 
 tagged_resources.service = "resourcegroupstaggingapi"
@@ -1131,6 +1171,7 @@ def explored_resources(ctx: Context):
     if not view:
         return
     record = _unlisted(ctx)
+    found = []
     # A page size of 1000 would turn pagination off and cut the list short.
     pages = client.get_paginator("list_resources").paginate(ViewArn=view, PaginationConfig={"PageSize": 500})
     for page in pages:
@@ -1140,7 +1181,8 @@ def explored_resources(ctx: Context):
                 ctx.region,
                 "global",
             ):
-                record(r["Arn"], {}, "Found by AWS Resource Explorer.")
+                found.append(record(r["Arn"], {}, "Found by AWS Resource Explorer."))
+    _check_instances(ctx, found)
 
 
 explored_resources.service = "resource-explorer-2"

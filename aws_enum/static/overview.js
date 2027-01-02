@@ -39,7 +39,7 @@ function viewPicker() {
 
 function overview() {
   const data = {
-    assets: scan.assets.filter((row) => matches(row)),
+    assets: scan.assets.filter((row) => matches(row) && !gone(row)),
     findings: scan.findings.filter((row) => matches(row)),
     checks: scan.checks.filter((row) => matches(row)),
     gaps: scan.gaps.filter((row) => matches(row)),
