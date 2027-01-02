@@ -241,6 +241,14 @@ function watch(progress) {
 
 // Reachable from the internet, or open to everyone. The scan saves null when it could not tell.
 const exposed = (a) => (a.public === null ? "unknown" : a.public ? "yes" : "no");
+// What the Internet-facing column says. The server sends `reach`, which tells "no" from a type the scan does not check.
+const REACH = {
+  yes: () => h("span", { class: "tag facing" }, h("span", { class: "dot high" }), "Yes"),
+  no: () => "No",
+  unknown: () => h("span", { title: "Something the scan needed to tell was not readable." }, "Unknown"),
+  "not checked": () => h("span", { class: "muted", title: "The scan does not work out internet reach for this type of asset." }, "Not checked"),
+};
+const reachOf = (a) => REACH[a.reach || exposed(a)]();
 const FACING = { yes: "Internet-facing", unknown: "Could not tell" };
 const URGENT = ["critical", "high"];
 const SEVERITY_CHOICES = { urgent: "Critical and high", ...Object.fromEntries(SEVERITIES.map((level) => [level, title(level)])) };
@@ -362,12 +370,19 @@ async function assetTable() {
     h("td", {}, a.state),
     addressCell(a, "private"),
     addressCell(a, "public"),
-    h("td", { class: "fixed" }, { yes: "Yes", unknown: "Unknown", no: "" }[exposed(a)]));
+    h("td", { class: "fixed" }, reachOf(a)));
   const toggle = (value, text) => h("button", { class: "link", onclick: () => show("Assets", { text: "", type: "", category: "", public: "", gone: value }) }, text);
   return [h("p", { class: "muted" }, count(found.total - found.deleted, "asset"),
     found.deleted > 0 && ` and ${count(found.deleted, "deleted instance")}`, ". ",
     found.hidden > 0 && [`${count(found.hidden, "deleted instance")} not counted. `, toggle("yes", "Show")], filters.gone && toggle("", "Show all assets")),
     table(["Name", "Type", "Account", "Region", "State", "Private IP", "Public IP", "Internet-facing"], found.rows.map(cells), found.total - found.rows.length)];
+}
+
+// Which assets a line of findings is about, without opening it. Findings about a whole account name no asset.
+function affected(group) {
+  if (!group.assets) return null;
+  const more = group.assets > 1 ? ` and ${count(group.assets - 1, "more asset")}` : "";
+  return h("div", { class: "muted affected" }, group.asset_name + more);
 }
 
 // One line for each severity and title. Its rows are fetched when it is opened.
@@ -392,7 +407,9 @@ function findingList(groups, params) {
       }
     };
     return h("details", { class: "finding", ontoggle: fill },
-      h("summary", {}, severity(first.severity), h("strong", {}, first.title), h("span", { class: "muted" }, first.count.toLocaleString())), body);
+      h("summary", {}, severity(first.severity),
+        h("span", {}, h("strong", {}, first.title), affected(first)),
+        h("span", { class: "muted" }, first.count.toLocaleString())), body);
   });
 }
 
@@ -514,11 +531,11 @@ async function details(key) {
     return banner(error.message);
   }
   const asset = found.asset;
-  const value = (v) => (Array.isArray(v) ? v.map((x) => (typeof x === "object" ? JSON.stringify(x) : x)).join(", ") : v === true ? "yes" : v === false ? "no" : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const value = (v) => (v instanceof Node ? v : Array.isArray(v) ? v.map((x) => (typeof x === "object" ? JSON.stringify(x) : x)).join(", ") : v === true ? "yes" : v === false ? "no" : typeof v === "object" ? JSON.stringify(v) : String(v));
   const facts = (entries) => h("dl", { class: "facts" }, entries.filter(([, v]) => v !== "" && v !== undefined).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, value(v))]));
   const tags = Object.entries(asset.tags);
   openDrawer(asset.name,
-    facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", asset.type === "security group" ? "" : exposed(asset)]]),
+    facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", reachOf(asset)]]),
     ...(found.findings.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, found.findings.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)),
       h("button", { class: "link", onclick: () => { $("asset-dialog").close(); explain(f); } }, "Explain"))))] : []),
     ...addresses(asset),
