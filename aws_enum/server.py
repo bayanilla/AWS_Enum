@@ -17,7 +17,7 @@ from . import __version__, scanner
 from .branding import MAX_REQUEST_BYTES, BrandingFile
 from .credentials import Credentials
 from .permissions import iam_policy
-from .store import Store, to_csv
+from .store import KINDS, Store, csv_lines
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 COOKIE = "aws_enum_key"
@@ -146,16 +146,27 @@ def create_app(
     def login():
         return jsonify(credentials.login()), 202
 
+    def listed(described: dict) -> dict:
+        keep = ("id", "status", "message", "started", "accounts", "counts", "integrity")
+        return {**{k: described[k] for k in keep}, "resumable": scanner.resumable(described)}
+
     @app.get("/api/scans")
     def scans():
-        listed = [s.progress() for s in running.values() if s.status == "running"]
-        for scan_id in store.ids()[:50]:
-            saved = store.load(scan_id)
-            if saved:
-                listed.append(
-                    {k: saved[k] for k in ("id", "status", "message", "started", "accounts", "counts")}
-                )
-        return jsonify(listed)
+        live = {s.id: s.progress() for s in running.values() if s.status == "running"}
+        found = [listed(p) for p in live.values()]
+        for scan_id in store.ids():
+            if scan_id not in live and len(found) < 50:
+                found.append(listed(store.describe(scan_id)))
+        return jsonify(found)
+
+    def launch(scan, work) -> None:
+        with start_lock:
+            if any(s.status == "running" for s in running.values()):
+                raise scanner.ScanError("A scan is already running. Wait for it, or stop it first.")
+            running.clear()  # finished scans are in the store
+            scan.status = "running"
+            running[scan.id] = scan
+        threading.Thread(target=work, daemon=True, name="scan").start()
 
     @app.post("/api/scans")
     def start():
@@ -164,17 +175,28 @@ def create_app(
         scan = scanner.new_scan(options)
         session = credentials.session()
         scanner.identify(session)  # fail now, with a message they can act on
-        with start_lock:
-            if any(s.status == "running" for s in running.values()):
-                raise scanner.ScanError("A scan is already running. Wait for it, or stop it first.")
-            running.clear()  # finished scans are on disk
-            running[scan.id] = scan
+        launch(scan, lambda: scanner.run(scan, options, session, store))
+        return jsonify(scan.progress()), 202
 
-        def work():
-            scanner.run(scan, options, session)
-            store.save(scan.to_dict())
-
-        threading.Thread(target=work, daemon=True, name="scan").start()
+    @app.post("/api/scans/<scan_id>/resume")
+    def resume(scan_id):
+        body = request.get_json()
+        described = store.describe(scan_id) or abort(404)
+        if not scanner.resumable(described):
+            raise scanner.ScanError(
+                "Every account in this scan is finished, so there is nothing to carry on."
+            )
+        external_id = str((body if isinstance(body, dict) else {}).get("external_id") or "").strip()
+        if described["options"].get("external_id") and not external_id:
+            raise scanner.ScanError(
+                "This scan used an external ID, which is not saved. Enter it again to carry on."
+            )
+        options = scanner.resume_options(described, external_id)
+        options.profile = credentials.label
+        session = credentials.session()
+        scanner.identify(session)
+        scan = store.open_scan(scan_id)
+        launch(scan, lambda: scanner.resume(scan, options, session, store))
         return jsonify(scan.progress()), 202
 
     @app.get("/api/scans/<scan_id>/progress")
@@ -188,23 +210,18 @@ def create_app(
         scan.cancelled.set()
         return jsonify(scan.progress())
 
-    def result(scan_id: str) -> dict:
-        scan = running.get(scan_id)
-        if scan and scan.status != "running":
-            return scan.to_dict()
-        return store.load(scan_id) or abort(404)
-
     @app.get("/api/scans/<scan_id>")
     def one(scan_id):
-        return jsonify(result(scan_id))
+        return jsonify(store.load(scan_id) or abort(404))
 
     @app.get("/api/scans/<scan_id>/<kind>.csv")
     def export(scan_id, kind):
-        if kind not in ("assets", "findings", "checks", "gaps"):
+        if kind not in KINDS or not store.describe(scan_id):
             abort(404)
-        body = to_csv(result(scan_id)[kind])
         name = f"attachment; filename=aws-enum-{scan_id}-{kind}.csv"
-        return Response(body, mimetype="text/csv", headers={"Content-Disposition": name})
+        return Response(
+            csv_lines(store.rows(scan_id, kind)), mimetype="text/csv", headers={"Content-Disposition": name}
+        )
 
     return app
 

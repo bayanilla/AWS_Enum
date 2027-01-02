@@ -37,8 +37,18 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--external-id", default="")
     scan.add_argument("--region", action="append", default=[], help="repeat for more; default is all enabled")
     scan.add_argument(
-        "--out", type=Path, help="where to write; default is ~/.aws-enum/scans, where the UI finds it"
+        "--out", type=Path, help="also write the result as a JSON file; it is always saved for the UI"
     )
+
+    again = commands.add_parser(
+        "resume", help="carry on a scan that was interrupted or that ran out of sign-in"
+    )
+    again.add_argument(
+        "scan", nargs="?", default="", help="the scan's ID; default is the latest unfinished one"
+    )
+    again.add_argument("--profile", default="", help="default is the profile the scan started with")
+    again.add_argument("--external-id", default="")
+    again.add_argument("--out", type=Path, help="also write the result as a JSON file")
 
     commands.add_parser("policy", help="print the least-privilege IAM policy for this tool")
 
@@ -46,6 +56,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "policy":
         print(json.dumps(iam_policy(), indent=2))
         return 0
+    if args.command == "resume":
+        return _resume(args)
     return _scan(args) if args.command == "scan" else _ui(args)
 
 
@@ -57,20 +69,53 @@ def _scan(args) -> int:
         print(error, file=sys.stderr)
         return 2
     print("Scanning. This can take a few minutes for each account.", file=sys.stderr)
-    scanner.run(scan, options)
-    result = scan.to_dict()
+    store = Store()
+    scanner.run(scan, options, store=store)
+    return _report(scan, store, args.out)
+
+
+def _resume(args) -> int:
+    store = Store()
+    scan_id = args.scan or next((i for i in store.ids() if scanner.resumable(store.describe(i))), "")
+    described = store.describe(scan_id) if scan_id else None
+    if not described or not scanner.resumable(described):
+        print(
+            "There is no scan to carry on." if not args.scan else f"{args.scan} cannot be carried on.",
+            file=sys.stderr,
+        )
+        return 2
+    options = scanner.resume_options(described, args.external_id)
+    if args.profile:
+        options.profile = args.profile
+    left = sum(a["status"] != "done" and a["result"] != "inactive" for a in described["accounts"])
+    print(
+        f"Carrying on scan {scan_id}: {left} of {len(described['accounts'])} accounts left.", file=sys.stderr
+    )
+    scan = store.open_scan(scan_id)
+    scanner.resume(scan, options, store=store)
+    return _report(scan, store, args.out)
+
+
+def _report(scan, store: Store, out: Path | None) -> int:
     if scan.status == "failed":
         print(scan.message, file=sys.stderr)
         return 1
-    if args.out:
-        store = Store(args.out.parent)
-        path = store.save(result).replace(args.out)
-    else:
-        path = Store().save(result)
-    counts = result["counts"]
+    described = store.describe(scan.id)
+    counts, whole = described["counts"], described["integrity"]
     print(f"{counts['assets']} assets, {counts['findings']} findings, {counts['gaps']} gaps", file=sys.stderr)
-    print(path)
-    return 0
+    print(
+        f"{whole['complete']} of {whole['active']} accounts fully scanned ({whole['percent']}%). "
+        f"The scan is {whole['status']}.",
+        file=sys.stderr,
+    )
+    if scan.status == "paused":
+        print(f"{scan.message} To carry on: aws-enum resume {scan.id}", file=sys.stderr)
+    if out:
+        store.export_file(scan.id, out)
+        print(out)
+    else:
+        print(f"Saved as {scan.id} in {store.folder}. Open the UI to read it, or add --out for a JSON file.")
+    return 3 if scan.status == "paused" else 0
 
 
 def _in_use(port: int) -> bool:
