@@ -74,7 +74,7 @@ def identities(ctx: Context):
         current = next((v for v in p.get("PolicyVersionList", []) if v.get("IsDefaultVersion")), {})
         if policy.grants_admin(current.get("Document")):
             admin_policies.add(p["Arn"])
-        ctx.asset(
+        asset = ctx.asset(
             "iam",
             "policy",
             p.get("PolicyName") or p["Arn"].split("/")[-1],
@@ -82,6 +82,19 @@ def identities(ctx: Context):
             created=p.get("CreateDate"),
             details={"attached_to": p.get("AttachmentCount"), "administrator": p["Arn"] in admin_policies},
         )
+        if p["Arn"] in admin_policies:
+            attached = p.get("AttachmentCount") or 0
+            ctx.finding(
+                "medium" if attached else "low",
+                "identity",
+                "Custom policy allows every action on every resource",
+                f'It grants "*" on "*" and is attached to {attached} '
+                f"{'user, group or role' if attached == 1 else 'users, groups or roles'}. "
+                "Anyone it is attached to has full control of the account.",
+                "Use the AWS managed AdministratorAccess policy for the few who need it, "
+                "and give everyone else only the actions their work needs.",
+                asset,
+            )
 
     def is_admin(identity: dict, inline_key: str) -> bool:
         attached = {a["PolicyArn"] for a in identity.get("AttachedManagedPolicies", [])}
@@ -153,6 +166,16 @@ def _user(ctx: Context, client, user: dict, admin: bool, sign_ins: dict | None):
             "Administrator signs in without MFA" if admin else "User signs in without MFA",
             "A stolen password is enough to sign in to the console as this user.",
             "Require MFA, or move the person to single sign-on.",
+            asset,
+        )
+    active = any(k["Status"] == "Active" for k in keys or [])
+    if admin and (login or active or not (keys_ok and login_ok)):  # skip only users known to have no way in
+        ctx.finding(
+            "medium",
+            "identity",
+            "User has full administrator access",
+            "This user's password or access keys alone give full control of the account, and they do not expire.",
+            "Administer through single sign-on or a role, and limit the user to what its job needs.",
             asset,
         )
     if unused:

@@ -328,6 +328,14 @@ function table(headings, rows, more = 0) {
     h("tbody", {}, rows)), more > 0 && h("div", { class: "actions" }, h("button", { onclick: () => render("more") }, `Show more (${more.toLocaleString()} left)`)));
 }
 
+// A small badge beside an asset's name: the worst severity among its findings, and how many there are.
+function flag(a) {
+  if (!a.flags) return null;
+  const { worst, count: n, titles } = a.flags;
+  const label = `${count(n, "finding")}, worst ${worst}`;
+  return h("button", { class: "flag", title: `${label}:\n${titles.join("\n")}`, "aria-label": label, onclick: () => details(a.key) },
+    h("span", { class: `dot ${worst}` }), n);
+}
 const assetLink = (a) => h("button", { class: "link", onclick: () => details(a.key) }, a.name);
 
 // Addresses of an asset, primary first. Scans before the address columns saved one of each.
@@ -346,7 +354,7 @@ function addressCell(a, kind) {
 async function assetTable() {
   const found = await nextPage("assets", { ...place(), text: filters.text, type: filters.type, category: filters.category, public: filters.public, gone: filters.gone });
   const cells = (a) => h("tr", {},
-    h("td", {}, assetLink(a), a.name !== a.id && h("div", { class: "muted" }, a.id)),
+    h("td", {}, assetLink(a), flag(a), a.name !== a.id && h("div", { class: "muted" }, a.id)),
     h("td", {}, title(a.type)),
     h("td", {}, names[a.account] || a.account),
     h("td", { class: "fixed" }, a.region),

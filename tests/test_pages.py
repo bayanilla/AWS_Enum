@@ -268,3 +268,13 @@ def test_a_very_large_scan_opens_quickly(tmp_path, accounts_wanted, assets_each)
     everywhere, found = timed("/assets?text=ins-999-0")
     print(f"search in one account {search:.2f}s, in every account {everywhere:.2f}s")
     assert found["total"] >= 1 and everywhere < 3
+
+
+def test_asset_rows_carry_their_worst_finding(client, result):
+    rows = get(client, result, "assets", text="bastion-01")["rows"]
+    bastion = next(r for r in rows if r["name"] == "bastion-01")
+    own = [f for f in result["findings"] if f["asset"] == bastion["key"]]
+    assert bastion["flags"]["count"] == len(own) > 0
+    assert bastion["flags"]["worst"] == own[0]["severity"]  # findings come worst first
+    quiet = get(client, result, "assets", text="billing-worker")["rows"]
+    assert all("flags" not in r for r in quiet if r["name"] == "billing-worker")

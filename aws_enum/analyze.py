@@ -136,6 +136,8 @@ def analyze(scan: Scan, account: str) -> None:
     _warehouse_subnets(assets)
     _elastic_ips(assets)
     _network_exposure(scan, assets, groups, Paths(scan, account))
+    _old_metadata(scan, assets)
+    _unencrypted(scan, assets)
     _flow_logs(scan, account, assets)
     _host_access(scan, account, assets)
     _missing_sources(scan, account)
@@ -530,6 +532,79 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset],
                 f"It allows {ports} from anywhere. We found nothing using it, but anything attached to it would be exposed.",
                 "Delete the group or tighten its rules.",
             )
+
+
+def _old_metadata(scan: Scan, assets: list[Asset]) -> None:
+    """IMDSv1 on hosts that the internet cannot reach. Internet-facing hosts are reported above, more severely."""
+    for a in assets:
+        if (
+            a.type == "instance"
+            and a.state in ("running", "stopped")
+            and a.public is False  # unknown reach is not the same as private
+            and a.details.get("instance_profile")  # without a role there are no credentials to steal
+            and a.details.get("metadata_v2_required") is False
+        ):
+            _add(
+                scan,
+                a,
+                "low",
+                "Instance allows old metadata requests",
+                "IMDSv1 is still allowed. A request forgery flaw in any app on this host could read its role "
+                "credentials, even though the host does not face the internet.",
+                "Require IMDSv2 on the instance, and set it as the account default for new instances.",
+            )
+
+
+# type: (name in the title, severity, how to fix it). AWS cannot encrypt most of these in place.
+_UNENCRYPTED = {
+    "volume": (
+        "EBS volume",
+        "low",
+        "Copy it through an encrypted snapshot and swap the volume, and turn on EBS encryption by default.",
+    ),
+    "snapshot": ("EBS snapshot", "low", "Copy it with encryption on, then delete this copy."),
+    "file system": ("EFS file system", "low", "Create an encrypted file system and copy the data across."),
+    "database": (
+        "Database",
+        "medium",
+        "Restore an encrypted copy from a snapshot and switch the application over.",
+    ),
+    "database cluster": (
+        "Database cluster",
+        "medium",
+        "Restore an encrypted copy from a snapshot and switch the application over.",
+    ),
+    "database snapshot": (
+        "Database snapshot",
+        "medium",
+        "Copy it with encryption on, then delete this copy.",
+    ),
+    "data warehouse": (
+        "Data warehouse",
+        "medium",
+        "Turn on encryption for the cluster. Redshift can do it in place.",
+    ),
+}
+
+
+def _unencrypted(scan: Scan, assets: list[Asset]) -> None:
+    """Storage that AWS said is not encrypted. S3 is left out: AWS has encrypted every new object since 2023."""
+    for a in assets:
+        if a.type not in _UNENCRYPTED or a.details.get("encrypted") is not False:
+            continue  # encrypted, or AWS did not say
+        if a.type == "database" and a.details.get("cluster"):
+            continue  # reported once, on the cluster
+        if a.state in ("deleting", "deleted"):
+            continue
+        name, severity, next_step = _UNENCRYPTED[a.type]
+        _add(
+            scan,
+            a,
+            severity,
+            f"{name} is not encrypted",
+            "Anyone who gets a copy can read it, and a KMS key policy cannot limit who uses it.",
+            next_step,
+        )
 
 
 def _doubts(unsure: list[str]) -> str:

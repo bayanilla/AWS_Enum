@@ -750,7 +750,27 @@ class Store:
             addresses = json.loads(found.pop("addresses"))
             found["details"] = {k: v for k, v in addresses.items() if v is not None}
             listed.append(found)
+        self._add_flags(scan_id, listed)
         return {"total": total, "deleted": deleted, "hidden": hidden, "rows": listed}
+
+    def _add_flags(self, scan_id: str, rows: list[dict]) -> None:
+        """Give each asset with findings a `flags` entry: its worst severity, how many, and their titles."""
+        if not rows:
+            return
+        marks = ", ".join("?" * len(rows))
+        found = self._all(
+            f"SELECT asset, severity, title FROM findings WHERE scan_id = ? AND asset IN ({marks}) "
+            f"ORDER BY {_ORDER['findings']}",
+            [scan_id, *(r["key"] for r in rows)],
+        )
+        flags: dict[str, dict] = {}
+        for asset, severity, title in found:
+            flag = flags.setdefault(asset, {"worst": severity, "count": 0, "titles": []})
+            flag["count"] += 1
+            flag["titles"].append(f"{severity.capitalize()}: {title}")
+        for r in rows:
+            if r["key"] in flags:
+                r["flags"] = flags[r["key"]]
 
     @staticmethod
     def _listed(row: sqlite3.Row) -> dict:

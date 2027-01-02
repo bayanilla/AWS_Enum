@@ -526,6 +526,33 @@ def test_certificates_of_every_kind_are_asked_for():
     assert asked[1]["RootHierarchyTypes"]
 
 
+def test_old_metadata_is_reported_only_where_it_matters():
+    ctx = context()
+    hosts = {
+        "quiet": {"instance_profile": "arn:aws:iam::1:instance-profile/app", "metadata_v2_required": False},
+        "no-role": {"metadata_v2_required": False},
+        "strict": {"instance_profile": "arn:aws:iam::1:instance-profile/app", "metadata_v2_required": True},
+    }
+    for name, details in hosts.items():
+        ctx.asset("ec2", "instance", name, state="running", details=details)
+    ctx.fact("used_vpcs", set())
+    analyze(ctx.scan, US)
+    found = {f.asset_name for f in ctx.scan.findings if f.title == "Instance allows old metadata requests"}
+    assert found == {"quiet"}
+
+
+def test_only_storage_that_aws_calls_unencrypted_is_reported():
+    ctx = context()
+    ctx.asset("rds", "database", "member", details={"encrypted": False, "cluster": "aurora"})
+    ctx.asset("rds", "database cluster", "aurora", details={"encrypted": False})
+    ctx.asset("rds", "database", "unsaid", details={})
+    ctx.asset("ec2", "volume", "vol-1", details={"encrypted": True})
+    analyze(ctx.scan, US)
+    assert [(f.title, f.asset_name, f.severity) for f in ctx.scan.findings if "encrypted" in f.title] == [
+        ("Database cluster is not encrypted", "aurora", "medium")
+    ]
+
+
 # 9. Deleted instances
 
 
