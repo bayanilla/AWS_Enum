@@ -37,7 +37,9 @@ PROVIDERS = {
     "openai": "OpenAI API, or a gateway that works like it",
 }
 DEFAULT_LOCAL_URL = "http://localhost:11434/v1"
-DEFAULT_LOCAL_MODEL = "qwen3.5:4b"  # Apache 2.0, about 3 GB; set AWS_ENUM_MODEL to use another
+# Google's Gemma 4, in its smaller size: Apache 2.0, a 4.6 GB download. compose.yaml and container/Dockerfile
+# name the same model, and a test keeps the three in step. AWS_ENUM_MODEL chooses another on one computer.
+DEFAULT_LOCAL_MODEL = "gemma4:e2b"
 DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 OPENAI_URL = "https://api.openai.com/v1"
@@ -65,6 +67,8 @@ LOCAL_LENGTH = "Be brief: at most 150 words. Use short paragraphs or bullets. No
 CLOUD_LENGTH = "Be direct: usually under 300 words. Use short paragraphs or bullets. No preamble."
 
 _THINK = re.compile(r"<think>.*?</think>", re.S)
+# Source marks in an answer: [S1], or several in one pair of brackets, [S1, D2]. assistant.js reads them alike.
+_MARKS = re.compile(r"\[([SD]\d+(?:,\s*[SD]\d+)*)\]")
 _ACCOUNT = re.compile(r"(?<!\d)\d{12}(?!\d)")
 _ARN = re.compile(r"arn:aws[a-z-]*:[A-Za-z0-9*/:_.${}@+=,-]+")
 _IP = re.compile(r"(?<![\w.:])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?![\w.])")
@@ -80,6 +84,11 @@ class AssistantError(RuntimeError):
 
 def cloud_allowed() -> bool:
     return os.environ.get("AWS_ENUM_CLOUD_AI", "").strip().lower() not in ("off", "0", "false", "no")
+
+
+def local_default() -> str:
+    """The local model that a blank setting means."""
+    return os.environ.get("AWS_ENUM_MODEL") or DEFAULT_LOCAL_MODEL
 
 
 def _loopback(url: str) -> bool:
@@ -134,7 +143,7 @@ class Settings:
 
     def resolved_model(self) -> str:
         if self.active == LOCAL:
-            return self.model or os.environ.get("AWS_ENUM_MODEL") or DEFAULT_LOCAL_MODEL
+            return self.model or local_default()
         if self.active == "anthropic":
             return self.model or DEFAULT_ANTHROPIC_MODEL
         return self.model
@@ -200,6 +209,7 @@ class Settings:
             "chosen": self.provider,
             "providers": PROVIDERS,
             "model": self.resolved_model(),
+            "local_default": local_default(),
             "base_url": self.resolved_url() if self.active in (LOCAL, "openai") else "",
             "region": self.region,
             "profile": self.profile,
@@ -285,12 +295,18 @@ def _summary(store, scan_id: str, described: dict, groups: list[dict]) -> Record
     names = {a["id"]: a["name"] or a["id"] for a in described["accounts"]}
     counted = store.summary(scan_id)
     sources, matrix = counted["checks"]["by_source"], counted["checks"]["matrix"]
-    not_on = []
+    # Accounts in the order the summary names them, then any that only the checks know.
+    accounts = [*names, *(account for account in matrix if account not in names)]
+    log_sources = []
     for source in sources:
-        for status in ("off", "partial", "blocked"):
-            places = [names.get(p, p) for p, row in matrix.items() if row.get(source, {}).get(status)]
-            if places:
-                not_on.append(f"{source} is {status} in {_some(places)}")
+        where = {
+            status: [names.get(a, a) for a in accounts if matrix.get(a, {}).get(source, {}).get(status)]
+            for status in ("off", "partial", "blocked", "on")
+        }
+        if any(where[status] for status in ("off", "partial", "blocked")):
+            # Where it is on is said too. Given only "off in production", small models add the other accounts.
+            parts = [f"{status} in {_some(places)}" for status, places in where.items() if places]
+            log_sources.append(f"{source}: " + "; ".join(parts))
     integrity = described["integrity"]
     body = {
         "kind": "scan summary",
@@ -298,7 +314,7 @@ def _summary(store, scan_id: str, described: dict, groups: list[dict]) -> Record
         "scanned": f"{integrity['complete']} of {integrity['active']} accounts completely ({integrity['status']})",
         "counts": {**described["counts"], "internet_facing_assets": counted["assets"]["public"]},
         "findings": [f"{g['severity']}: {g['title']} ({g['count']})" for g in groups[:15]],
-        "log_sources_not_on": not_on,
+        "log_sources": log_sources,
     }
     return Record("Summary of the whole scan", body)
 
@@ -493,8 +509,9 @@ def _openai_compatible(settings: Settings, system: str, messages: list[dict]) ->
         "model": settings.resolved_model(),
         "messages": [{"role": "system", "content": system}, *messages],
     }
-    # A local model that thinks first (Qwen 3.5 does by default) takes minutes on a laptop CPU before it
-    # writes a word, and can spend its whole allowance on thinking. The passages make thinking unnecessary.
+    # A local model that thinks first (several small ones do by default) takes minutes on a laptop CPU
+    # before it writes a word, and can spend its whole allowance on thinking. The passages make thinking
+    # unnecessary.
     local_options = {"max_tokens": 700, "temperature": 0.1, "reasoning_effort": "none"}
     body.update(local_options if local else {"max_completion_tokens": 4000})
     headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
@@ -686,7 +703,7 @@ class Assistant:
             unknown = self.index.unknown_names(answer)
         except DocsError:
             unknown = []
-        cited = sorted(set(re.findall(r"\[([SD]\d+)\]", answer)))
+        cited = sorted({mark for group in _MARKS.findall(answer) for mark in re.findall(r"[SD]\d+", group)})
         return {
             **result,
             "mode": "answer",

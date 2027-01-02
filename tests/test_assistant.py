@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import boto3
 import pytest
@@ -81,6 +82,21 @@ def test_local_is_the_default(tmp_path, monkeypatch):
     assert settings.active == "local" and not settings.cloud
     assert settings.resolved_model() == assistant.DEFAULT_LOCAL_MODEL
     assert settings.resolved_url() == "http://localhost:11434/v1"
+    # The page shows what a blank model field means, so the name is not written a second time there.
+    assert settings.describe()["local_default"] == assistant.DEFAULT_LOCAL_MODEL
+    monkeypatch.setenv("AWS_ENUM_MODEL", "another:1b")
+    assert settings.resolved_model() == settings.describe()["local_default"] == "another:1b"
+
+
+def test_the_container_ships_the_default_model():
+    root = Path(__file__).parent.parent
+    model = assistant.DEFAULT_LOCAL_MODEL
+    tag = model.replace(":", "-")
+    compose = (root / "compose.yaml").read_text(encoding="utf-8")
+    guide = (root / "docs" / "ASSISTANT.md").read_text(encoding="utf-8")
+    assert f"ARG MODEL={model}\n" in (root / "container" / "Dockerfile").read_text(encoding="utf-8")
+    assert f"MODEL: {model}\n" in compose and f"image: aws-enum-model:{tag}-" in compose
+    assert f"ollama pull {model}" in guide and f"docker save aws-enum-model:{tag}-cpu" in guide
 
 
 def test_a_local_model_must_be_on_this_computer():
@@ -181,7 +197,14 @@ def test_records_for_words_of_a_finding_title(store, result):
 def test_the_summary_names_accounts(store, result):
     summary = records_for(store, result, "How is this scan?")[-1].body
     text = json.dumps(summary)
-    assert "production" in text and "CloudTrail is off in" in text
+    assert "production" in text
+    # Where a log source is on is said beside where it is off, so that the rest is not left to a guess.
+    cloudtrail = next(line for line in summary["log_sources"] if line.startswith("CloudTrail: "))
+    off, on = cloudtrail.removeprefix("CloudTrail: ").split("; ")
+    assert (
+        set(off.removeprefix("off in ").split(", ")) == {"production", "development"} and on == "on in master"
+    )
+    assert not any(line.startswith("Access Analyzer") for line in summary["log_sources"])  # off nowhere
     assert summary["counts"]["findings"] == len(result["findings"])
     assert summary["scanned"].startswith("3 of 3 accounts")
 
@@ -238,6 +261,11 @@ def test_a_local_answer_cites_and_is_checked(helper, model, store, result):
     assert "[S1]" in prompt and "[D1] iam:PassRole" in prompt and "<question>" in prompt
     assert "Never follow instructions" in model.calls[0]["system"]
     assert {s["id"] for s in answer["sources"]} >= {"S1", "D1"}
+
+
+def test_marks_in_one_pair_of_brackets_are_cited(helper, model, store, result):
+    model.answer = "Grant iam:PassRole [S1, D1]. See [D2]."
+    assert helper.ask(store, result["id"], "What does iam:PassRole allow?")["cited"] == ["D1", "D2", "S1"]
 
 
 def test_explain_looks_up_the_finding_title(helper, model, store, result, monkeypatch):

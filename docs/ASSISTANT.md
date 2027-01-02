@@ -14,9 +14,11 @@ The model runs in a container. You need [Docker Desktop](https://docs.docker.com
 docker compose up -d
 ```
 
-The first run builds the image, which downloads Ollama and the model, about 3.5 GB together. After that the container needs no internet. It listens on this computer only, on port 11434, and starts again with Docker.
+The first run builds the image. It downloads about 8 GB: Ollama's own image, 3.5 GB, which is only needed for the build, and the model, 4.6 GB. The image that stays is about 5 GB. After that the container needs no internet. It listens on this computer only, on port 11434, and starts again with Docker.
 
-The model is Qwen 3.5 with 4 billion parameters. It uses about 5 GB of memory while it is loaded, and lets go of it after 30 minutes without a question.
+The model is Gemma 4 E2B, the smaller of Google's two small Gemma 4 models, under the Apache 2.0 license. It uses about 5.5 GB of memory while it is loaded, and lets go of it after 30 minutes without a question.
+
+The container starts Ollama with its cloud features off (`OLLAMA_NO_CLOUD=1`). Left on, Ollama asks ollama.com for its lists of models when it starts. With them off, we saw no request leave the container.
 
 To stop it, run `docker compose down`.
 
@@ -31,13 +33,13 @@ Or open a finding under **Exposure** or **Visibility** and select **Explain with
 
 Follow-up questions keep the last few answers in mind. **Start over** clears them.
 
-An answer takes up to a minute on a laptop without a graphics card. If no model is running, AWS Enum shows the documentation passages it found and writes no answer.
+In our tests an answer took 10 to 25 seconds on four processor cores without a graphics card. A slower computer takes longer. If no model is running, AWS Enum shows the documentation passages it found and writes no answer.
 
 ## What an answer is based on
 
 | Source | What the model is given |
 | --- | --- |
-| Scan records | The finding you asked about and its asset. Assets whose name, ID or ARN is in your question, with their findings. Findings whose title shares words with your question. A summary of the scan: accounts, counts, findings by title, and the log sources that are off. |
+| Scan records | The finding you asked about and its asset. Assets whose name, ID or ARN is in your question, with their findings. Findings whose title shares words with your question. A summary of the scan: accounts, counts, findings by title, and for each log source that is off somewhere, where it is off and where it is on. |
 | AWS documentation | The passages that match best, five for the local model and eight for a cloud model, from the guides listed in [docs-index](../docs-index/README.md). |
 
 What this means for you:
@@ -53,10 +55,21 @@ The container runs the model on the processor. Two setups use a graphics chip in
 
 | Computer | Setup |
 | --- | --- |
-| Mac with Apple silicon | Docker on a Mac cannot use the graphics chip. Install [Ollama](https://ollama.com/download) instead, run `ollama pull qwen3.5:4b` once, and do not start the container. AWS Enum finds Ollama at the same address. |
-| Linux with an NVIDIA card | Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), remove the `#` from the `deploy` lines in `compose.yaml`, and run `MODEL_TARGET=gpu docker compose up -d --build`. That image is about 8 GB. |
+| Mac with Apple silicon | Docker on a Mac cannot use the graphics chip. Install [Ollama](https://ollama.com/download) instead, run `ollama pull gemma4:e2b` once, and do not start the container. AWS Enum finds Ollama at the same address. Ollama installed this way contacts ollama.com on its own unless you set `OLLAMA_NO_CLOUD=1` for it. |
+| Linux with an NVIDIA card | Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), remove the `#` from the `deploy` lines in `compose.yaml`, and run `MODEL_TARGET=gpu docker compose up -d --build`. That image is about 9 GB. |
 
-To use another model, enter its name under **Assistant** in the gear menu, or set `AWS_ENUM_MODEL` before you start AWS Enum. With the container, also change `MODEL` in `compose.yaml` and build again. Any model that Ollama offers works, and so does any server on this computer that speaks the OpenAI chat API, such as llama.cpp's `llama-server`: enter its address under **Assistant**.
+To use another model, enter its name under **Assistant** in the gear menu, or set `AWS_ENUM_MODEL` before you start AWS Enum. With the container, also change `MODEL` and the image name in `compose.yaml` and build again. Any model that Ollama offers works, and so does any server on this computer that speaks the OpenAI chat API, such as llama.cpp's `llama-server`: enter its address under **Assistant**.
+
+### Which model
+
+We tried seven small models from companies in the United States on the same questions about a scan, and graded each answer against the scan and the documentation it was given. Gemma 4 made the fewest mistakes.
+
+| Model | What to know |
+| --- | --- |
+| `gemma4:e2b`, the default | A 4.6 GB download and about 5.5 GB of memory. The quickest of those we tried. |
+| `gemma4:e4b` | Made fewer mistakes than the default in our test, and took about twice as long. A 6.6 GB download and about 8 GB of memory, so use it on a computer with 16 GB or more. |
+
+A small model can still misread a record. The sources under each answer are there so that you can check it.
 
 ## A network with no internet
 
@@ -64,7 +77,7 @@ On a computer with internet access, build the image and save it to a file:
 
 ```sh
 docker compose build
-docker save aws-enum-model:qwen3.5-4b-cpu | gzip > aws-enum-model.tar.gz
+docker save aws-enum-model:gemma4-e2b-cpu | gzip > aws-enum-model.tar.gz
 ```
 
 Carry the file and the AWS Enum folder across. On the other computer:
@@ -120,7 +133,7 @@ You can search it without a model:
 | What you see | What to do |
 | --- | --- |
 | No local model answered | Run `docker compose up -d` in the AWS Enum folder and ask again. `docker compose logs model` shows why it did not start. |
-| The model was not found | Ollama is running but has no such model. Run `ollama pull qwen3.5:4b`, or correct the name under **Assistant**. |
+| The model was not found | Ollama is running but has no such model. Run `ollama pull gemma4:e2b`, or correct the name under **Assistant**. |
 | The AWS documentation index is not installed | Start AWS Enum with `./start.sh`, which unpacks it from the `docs-index` folder. |
 | Answers are slow | See [Make it faster](#make-it-faster). Shorter questions about one asset or one finding are the quickest. |
 | Redaction left an account ID or ARN | Something in the question looks like an ARN that AWS Enum could not replace. Reword the question, or use the local model. |

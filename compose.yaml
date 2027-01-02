@@ -8,8 +8,8 @@ services:
       context: container
       target: ${MODEL_TARGET:-cpu}
       args:
-        MODEL: qwen3.5:4b
-    image: aws-enum-model:qwen3.5-4b-${MODEL_TARGET:-cpu}
+        MODEL: gemma4:e2b
+    image: aws-enum-model:gemma4-e2b-${MODEL_TARGET:-cpu}
     ports:
       - "127.0.0.1:11434:11434"
     restart: unless-stopped
