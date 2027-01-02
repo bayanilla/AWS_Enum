@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import re
+
+from . import addresses
 
 # Condition keys that tie a request to a known caller. A "*" principal with one of these is not public.
 _RESTRICTING_KEYS = {
@@ -52,24 +53,14 @@ def allow_statements(document) -> list[dict]:
     return [s for s in as_list(parse(document).get("Statement")) if s.get("Effect") == "Allow"]
 
 
-def is_open_cidr(cidr: str) -> bool:
-    """True for ranges so wide that they amount to the whole internet."""
-    try:
-        network = ipaddress.ip_network(cidr, strict=False)
-    except ValueError:
-        return False
-    return network.prefixlen <= (7 if network.version == 4 else 16)
+def covers_internet(sources) -> bool:
+    return addresses.cover_everyone(map(addresses.parse, sources))
 
 
-def is_wide_cidr(cidr: str) -> bool:
-    """True for public ranges too large to belong to one office or partner, though not the whole internet."""
-    try:
-        network = ipaddress.ip_network(cidr, strict=False)
-    except ValueError:
-        return False
-    if is_open_cidr(cidr) or not network.is_global:
-        return False
-    return network.prefixlen <= (16 if network.version == 4 else 32)
+def is_huge_cidr(cidr: str) -> bool:
+    """True for ranges that hold a large part of the internet. AWS also calls a policy public from about here."""
+    found = addresses.parse(cidr)
+    return bool(found) and addresses.is_huge(found)
 
 
 def _conditions(statement: dict):
@@ -90,7 +81,7 @@ def is_restricted(statement: dict) -> bool:
         if operator not in _POSITIVE_OPERATORS or key not in _RESTRICTING_KEYS or not values:
             continue
         if key == "aws:sourceip":
-            if not any(is_open_cidr(v) for v in values):
+            if not any(is_huge_cidr(v) for v in values):
                 return True
         elif all(_names_someone(v) for v in values):
             return True

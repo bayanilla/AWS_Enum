@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from . import policy
+from . import network_path, policy
 from .context import Context, tag_map, text
+from .model import Asset
 
 REGIONAL: dict[str, object] = {}
 
@@ -149,6 +150,18 @@ def networks(ctx: Context):
         )
 
 
+@collector("ec2", "Route tables")
+def route_tables(ctx: Context):
+    found = ctx.pages(ctx.client("ec2"), "describe_route_tables", "RouteTables")
+    ctx.fact("route_tables", [network_path.route_table(t) for t in found])
+
+
+@collector("ec2", "Network ACLs")
+def network_acls(ctx: Context):
+    found = ctx.pages(ctx.client("ec2"), "describe_network_acls", "NetworkAcls")
+    ctx.fact("network_acls", [network_path.network_acl(a) for a in found])
+
+
 @collector("ec2", "VPC flow logs")
 def flow_logs(ctx: Context):
     traffic, failing = {}, {}
@@ -262,6 +275,10 @@ def images(ctx: Context):
             )
 
 
+# What listeners that are not plain TCP use. HTTP, HTTPS and TLS all run over TCP.
+_TRANSPORTS = {"UDP": ("UDP",), "QUIC": ("UDP",), "TCP_UDP": ("TCP", "UDP"), "TCP_QUIC": ("TCP", "UDP")}
+
+
 @collector("elbv2", "Load balancers")
 def load_balancers(ctx: Context):
     client = ctx.client("elbv2")
@@ -284,8 +301,17 @@ def load_balancers(ctx: Context):
                 "scheme": lb.get("Scheme"),
                 "dns": lb.get("DNSName"),
                 "vpc": lb.get("VpcId"),
+                "subnets": [z["SubnetId"] for z in lb.get("AvailabilityZones", []) if z.get("SubnetId")],
                 "security_groups": lb.get("SecurityGroups"),
                 "ports": sorted({li["Port"] for li in found if li.get("Port")}) if ok else "unknown",
+                "listeners": sorted(
+                    {
+                        f"{transport} {li['Port']}"
+                        for li in found or []
+                        if li.get("Port")
+                        for transport in _TRANSPORTS.get(li.get("Protocol"), ("TCP",))
+                    }
+                ),
             },
         )
     ctx.fact("load_balancers_read", True)
@@ -306,8 +332,12 @@ def classic_load_balancers(ctx: Context):
                 "scheme": lb.get("Scheme"),
                 "dns": lb.get("DNSName"),
                 "vpc": lb.get("VPCId"),
+                "subnets": lb.get("Subnets"),
                 "security_groups": lb.get("SecurityGroups"),
                 "ports": sorted({li["Listener"]["LoadBalancerPort"] for li in lb["ListenerDescriptions"]}),
+                "listeners": sorted(
+                    {f"TCP {li['Listener']['LoadBalancerPort']}" for li in lb["ListenerDescriptions"]}
+                ),
                 "instances": [i["InstanceId"] for i in lb.get("Instances", [])],
             },
         )
@@ -331,6 +361,14 @@ def auto_scaling(ctx: Context):
         )
 
 
+def _database_subnets(database: dict) -> list[str]:
+    """The subnets it can be in: those of its subnet group that are in its own zones, or all if none match."""
+    subnets = (database.get("DBSubnetGroup") or {}).get("Subnets") or []
+    zones = {database.get("AvailabilityZone"), database.get("SecondaryAvailabilityZone")}
+    near = [s for s in subnets if (s.get("SubnetAvailabilityZone") or {}).get("Name") in zones]
+    return sorted(s["SubnetIdentifier"] for s in near or subnets)
+
+
 @collector("rds", "Databases")
 def databases(ctx: Context):
     rds = ctx.client("rds")
@@ -351,6 +389,8 @@ def databases(ctx: Context):
                 "publicly_accessible": d.get("PubliclyAccessible"),
                 "encrypted": d.get("StorageEncrypted"),
                 "cluster": d.get("DBClusterIdentifier"),
+                "vpc": (d.get("DBSubnetGroup") or {}).get("VpcId"),
+                "subnets": _database_subnets(d),
                 "security_groups": [g["VpcSecurityGroupId"] for g in d.get("VpcSecurityGroups", [])],
             },
         )
@@ -431,6 +471,10 @@ def redshift(ctx: Context):
                 "endpoint": endpoint.get("Address"),
                 "ports": [endpoint["Port"]] if endpoint.get("Port") else [],
                 "publicly_accessible": c.get("PubliclyAccessible"),
+                "vpc": c.get("VpcId"),
+                "private_ips": [
+                    n["PrivateIPAddress"] for n in c.get("ClusterNodes", []) if n.get("PrivateIPAddress")
+                ],
                 "encrypted": c.get("Encrypted"),
                 "security_groups": [g["VpcSecurityGroupId"] for g in c.get("VpcSecurityGroups", [])],
             },
@@ -589,7 +633,9 @@ def eks(ctx: Context):
         cidrs = network.get("publicAccessCidrs") or []
         logging = (c.get("logging") or {}).get("clusterLogging") or []
         log_types = sorted({t for entry in logging if entry.get("enabled") for t in entry.get("types", [])})
-        open_api = bool(network.get("endpointPublicAccess")) and any(policy.is_open_cidr(c) for c in cidrs)
+        reachable = bool(network.get("endpointPublicAccess"))
+        open_api = reachable and policy.covers_internet(cidrs)
+        huge = sorted(filter(policy.is_huge_cidr, cidrs)) if reachable and not open_api else []
         asset = ctx.asset(
             "eks",
             "kubernetes cluster",
@@ -598,7 +644,7 @@ def eks(ctx: Context):
             tags=c.get("tags"),
             state=c.get("status"),
             created=c.get("createdAt"),
-            public=open_api,
+            public=open_api or bool(huge),
             details={
                 "version": c.get("version"),
                 "endpoint": c.get("endpoint"),
@@ -619,6 +665,15 @@ def eks(ctx: Context):
                 "exposure",
                 "Kubernetes API is reachable from the internet",
                 "The cluster endpoint accepts connections from any address. Sign-in is still required.",
+                "Limit the public endpoint to known addresses or make it private.",
+                asset,
+            )
+        if huge:
+            ctx.finding(
+                "medium",
+                "exposure",
+                "Kubernetes API is open to a very wide range of addresses",
+                f"Not the whole internet, but {', '.join(huge)} can reach it. Sign-in is still required.",
                 "Limit the public endpoint to known addresses or make it private.",
                 asset,
             )
@@ -915,8 +970,8 @@ def cloudtrail(ctx: Context):
         if coverage == "all":
             best, note = "on", where
             break
-        if coverage == "unknown":
-            best, note = "on", f"{where}. Its event types could not be read."
+        if coverage == "unknown" and better("unknown"):
+            best, note = "unknown", f"{where}, but the scan could not read which events it records."
         elif coverage == "some" and better("partial"):
             best, note = "partial", f"{name} records only some management events."
     _check_delivery(ctx, "CloudTrail", best, note)
@@ -1018,19 +1073,20 @@ def _unlisted(ctx: Context):
         known = {_loose(a.arn): a for a in ctx.scan.assets.values() if a.arn and a.account == ctx.account}
         ignored = ctx.scan.facts.get((ctx.account, ctx.region, "aws_managed_keys"), set())
 
-    def record(arn: str, tags: dict, source: str) -> None:
+    def record(arn: str, tags: dict, source: str) -> Asset | None:
+        """Return the asset when it is new."""
         asset = known.get(_loose(arn))
         if asset:
             if not asset.tags:
                 asset.tags = tags
                 if asset.name == asset.id and tags.get("Name"):
                     asset.name = tags["Name"]
-            return
+            return None
         if arn in ignored:
-            return
+            return None
         _, _, service, region, _, resource = arn.split(":", 5)
         kind, _, rest = resource.replace(":", "/", 1).partition("/")
-        ctx.asset(
+        return ctx.asset(
             service,
             kind.replace("-", " ") if rest else "resource",
             rest or resource,
@@ -1043,13 +1099,51 @@ def _unlisted(ctx: Context):
     return record
 
 
+def _check_instances(ctx: Context, found: list[Asset | None]) -> None:
+    """Tell deleted instances from live ones among resources that only another service listed.
+
+    AWS can keep the tags of a deleted instance for a while. An instance can also start after EC2 was listed,
+    so ask EC2 again about each one before calling it deleted.
+    """
+    if (ctx.account, ctx.region, "instances_read") not in ctx.scan.facts:
+        return  # EC2 could not be read, so there is nothing to compare with
+    missing = {
+        a.id: a for a in found if a and (a.service, a.type, a.region) == ("ec2", "instance", ctx.region)
+    }
+    ids = sorted(missing)
+    for start in range(0, len(ids), 200):  # AWS accepts 200 values in a filter
+        wanted = ids[start : start + 200]
+        # A filter leaves out IDs that do not exist. Asking for them by InstanceIds would be an error.
+        ok, reservations = ctx.attempt(
+            "EC2 instances found by tag only",
+            lambda wanted=wanted: list(
+                ctx.pages(
+                    ctx.client("ec2"),
+                    "describe_instances",
+                    "Reservations",
+                    Filters=[{"Name": "instance-id", "Values": wanted}],
+                )
+            ),
+        )
+        if not ok:
+            continue
+        states = {i["InstanceId"]: i["State"]["Name"] for r in reservations for i in r["Instances"]}
+        for id_ in wanted:
+            asset = missing[id_]
+            asset.state = states.get(id_, "deleted")
+            asset.details["source"] = (
+                "Started while the scan was running, so its details are missing. Scan again to see them."
+                if id_ in states and not asset.gone
+                else "Deleted. EC2 no longer has it, but AWS still lists it elsewhere, which can last a while."
+            )
+
+
 def tagged_resources(ctx: Context):
     """Everything tagged that no collector above listed. Runs after them so it can fill in missing tags."""
     record = _unlisted(ctx)
-    for r in ctx.pages(ctx.client("resourcegroupstaggingapi"), "get_resources", "ResourceTagMappingList"):
-        record(
-            r["ResourceARN"], tag_map(r.get("Tags")), "Found by tag only. It may have been deleted recently."
-        )
+    source = "Found by tag only. It may have been deleted recently."
+    pages = ctx.pages(ctx.client("resourcegroupstaggingapi"), "get_resources", "ResourceTagMappingList")
+    _check_instances(ctx, [record(r["ResourceARN"], tag_map(r.get("Tags")), source) for r in pages])
 
 
 tagged_resources.service = "resourcegroupstaggingapi"
@@ -1077,6 +1171,7 @@ def explored_resources(ctx: Context):
     if not view:
         return
     record = _unlisted(ctx)
+    found = []
     # A page size of 1000 would turn pagination off and cut the list short.
     pages = client.get_paginator("list_resources").paginate(ViewArn=view, PaginationConfig={"PageSize": 500})
     for page in pages:
@@ -1086,7 +1181,8 @@ def explored_resources(ctx: Context):
                 ctx.region,
                 "global",
             ):
-                record(r["Arn"], {}, "Found by AWS Resource Explorer.")
+                found.append(record(r["Arn"], {}, "Found by AWS Resource Explorer."))
+    _check_instances(ctx, found)
 
 
 explored_resources.service = "resource-explorer-2"

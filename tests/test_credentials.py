@@ -72,16 +72,23 @@ def test_pasted_credentials_are_used_but_never_shown_or_saved(client, tmp_path):
     assert response.status_code == 200
     assert response.json["pasted"] is True
     scan_id = client.post("/api/scans", json={"regions": ["us-east-1"]}).json["id"]
-    path = tmp_path / f"{scan_id}.json"
     deadline = time.time() + 60
-    while not path.exists() or client.get(f"/api/scans/{scan_id}/progress").json["status"] == "running":
+    while client.get(f"/api/scans/{scan_id}/progress").json["status"] == "running":
         assert time.time() < deadline
         time.sleep(0.1)
-    time.sleep(0.2)
-    seen = response.text + client.get("/api/identity").text + path.read_text() + client.get("/api/scans").text
+    saved = client.get(f"/api/scans/{scan_id}/export.json")
+    on_disk = b"".join(path.read_bytes() for path in tmp_path.iterdir()).decode(errors="replace")
+    seen = (
+        response.text
+        + client.get("/api/identity").text
+        + saved.text
+        + client.get("/api/scans").text
+        + on_disk
+    )
     for private in (KEY, SECRET, TOKEN):
         assert private not in seen
-    assert json.loads(path.read_text())["options"]["profile"] == "pasted credentials"
+    assert scan_id in on_disk
+    assert saved.json["options"]["profile"] == "pasted credentials"
     assert client.post("/api/credentials/forget").json["pasted"] is False
 
 

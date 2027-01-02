@@ -7,12 +7,14 @@ import pytest
 
 from aws_enum import server
 from aws_enum.__main__ import main
+from aws_enum.branding import BrandingFile
 from aws_enum.store import Store, to_csv
 
 
 @pytest.fixture
 def app(accounts, tmp_path):
-    return server.create_app(Store(tmp_path / "scans"), key="test-key")
+    branding = BrandingFile(tmp_path / "branding.json")
+    return server.create_app(Store(tmp_path / "scans"), key="test-key", branding=branding)
 
 
 @pytest.fixture
@@ -64,11 +66,8 @@ def test_scan_from_start_to_export(client, tmp_path):
         time.sleep(0.1)
     assert client.get(f"/api/scans/{scan_id}").json["status"] == "done"
     assert "example-org-trail" in client.get(f"/api/scans/{scan_id}/assets.csv").text
-    path = tmp_path / "scans" / f"{scan_id}.json"
-    while not path.exists():
-        assert time.time() < deadline
-        time.sleep(0.05)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    files = list((tmp_path / "scans").iterdir())
+    assert files and all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files)
 
 
 def test_bad_requests_get_a_message(client):
@@ -88,9 +87,64 @@ def test_csv_cannot_carry_formulas():
     assert "'=HYPERLINK" in to_csv([{"name": "=HYPERLINK(1)", "tags": {"a": 1}}])
 
 
-def test_a_second_copy_says_that_the_port_is_in_use(capsys):
+@pytest.fixture
+def taken():
     with socket.socket() as other:
         other.bind(("127.0.0.1", 0))
         other.listen()
-        assert main(["ui", "--no-browser", "--port", str(other.getsockname()[1])]) == 1
-    assert "already running" in capsys.readouterr().err
+        yield other.getsockname()[1]
+
+
+@pytest.fixture
+def served(monkeypatch):
+    """The ports that the command line would have served on."""
+    ports = []
+
+    class Server:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+    def make_server(host, port, app, **options):
+        ports.append(port)
+        return Server()
+
+    monkeypatch.setattr("werkzeug.serving.make_server", make_server)
+    return ports
+
+
+def test_the_next_free_port_is_used_when_the_default_is_taken(taken, served, monkeypatch, capsys):
+    monkeypatch.setattr("aws_enum.__main__.DEFAULT_PORT", taken)
+    assert main(["ui", "--no-browser"]) == 0
+    output = capsys.readouterr()
+    assert taken < served[0] < taken + 20
+    assert f"http://127.0.0.1:{served[0]}/" in output.out
+    assert "may still be running" in output.err
+
+
+def test_no_free_port_is_an_error(served, monkeypatch, capsys):
+    monkeypatch.setattr("aws_enum.__main__._in_use", lambda port: True)
+    assert main(["ui", "--no-browser"]) == 1
+    assert not served
+    assert "all in use" in capsys.readouterr().err
+
+
+def test_a_chosen_port_is_never_swapped_for_another(taken, served, capsys):
+    assert main(["ui", "--no-browser", "--port", str(taken)]) == 1
+    assert not served
+    assert f"Port {taken} is in use" in capsys.readouterr().err
+
+
+def test_two_copies_stay_open_in_one_browser(tmp_path):
+    copies = {
+        f"http://127.0.0.1:{port}": server.create_app(Store(tmp_path), key=f"key-{port}")
+        for port in (8750, 8751)
+    }
+    cookies = {}
+    for address, app in copies.items():
+        response = app.test_client().get(f"/?key={app.config['KEY']}", base_url=address)
+        name, value = response.headers["Set-Cookie"].split(";")[0].split("=")
+        cookies[name] = value
+    header = "; ".join(f"{name}={value}" for name, value in cookies.items())
+    for address, app in copies.items():
+        client = app.test_client(use_cookies=False)
+        assert client.get("/", base_url=address, headers={"Cookie": header}).status_code == 200

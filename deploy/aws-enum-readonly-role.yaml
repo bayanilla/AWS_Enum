@@ -1,0 +1,83 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AWS Enum read-only role. Lets one account that you name read this account's configuration with the AWS managed
+  SecurityAudit and AWSResourceExplorerReadOnlyAccess policies. It grants no permission to change anything.
+  Deploy it to every member account with a service-managed StackSet, and to the management account as a stack.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Who may use the role }
+        Parameters: [TrustedAccountId, TrustedPrincipalArn, ExternalId]
+      - Label: { default: The role }
+        Parameters: [RoleName]
+
+Parameters:
+  TrustedAccountId:
+    Type: String
+    AllowedPattern: "^[0-9]{12}$"
+    ConstraintDescription: Enter the 12 digits of an AWS account ID.
+    Description: >-
+      The account you sign in to when you run AWS Enum, such as your security account. Only this account can use
+      the role.
+  TrustedPrincipalArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:iam::[0-9]{12}:.+$"
+    ConstraintDescription: Enter an IAM ARN, or leave this empty.
+    Description: >-
+      Optional. Limits the role to one identity in that account. Use the ARN of the role you sign in with. For
+      single sign-on, use arn:aws:iam::ACCOUNT:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_NAME_*
+      with your account ID and permission set name. Left empty, anyone in the trusted account whose own
+      permissions allow sts:AssumeRole on this role can use it.
+  ExternalId:
+    Type: String
+    Default: ""
+    NoEcho: true
+    AllowedPattern: "^$|^[A-Za-z0-9+=,.@:/_-]{2,1224}$"
+    Description: >-
+      Optional. If you set one, enter the same value as External ID when you start an organization scan.
+  RoleName:
+    Type: String
+    Default: AWSEnumReadOnly
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+    Description: The same name in every account. Enter it as the role when you start an organization scan.
+
+Conditions:
+  LimitToPrincipal: !Not [!Equals [!Ref TrustedPrincipalArn, ""]]
+  NeedExternalId: !Not [!Equals [!Ref ExternalId, ""]]
+
+Resources:
+  ReadOnlyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: Read-only access for AWS Enum scans. Created by the AWS Enum CloudFormation template.
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/SecurityAudit"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AWSResourceExplorerReadOnlyAccess"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${TrustedAccountId}:root"
+            Condition:
+              ArnLike:
+                aws:PrincipalArn: !If
+                  - LimitToPrincipal
+                  - !Ref TrustedPrincipalArn
+                  - !Sub "arn:${AWS::Partition}:iam::${TrustedAccountId}:*"
+              StringEquals: !If
+                - NeedExternalId
+                - sts:ExternalId: !Ref ExternalId
+                - !Ref "AWS::NoValue"
+      Tags:
+        - Key: Purpose
+          Value: AWS Enum read-only scans
+
+Outputs:
+  RoleArn:
+    Description: The role that AWS Enum uses in this account.
+    Value: !GetAtt ReadOnlyRole.Arn

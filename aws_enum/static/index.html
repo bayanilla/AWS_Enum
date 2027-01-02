@@ -10,7 +10,7 @@
 </head>
 <body>
 <header>
-  <h1>AWS Enum</h1>
+  <h1 class="brand"><img id="brand-logo" alt="" hidden><span id="brand-name">AWS Enum</span></h1>
   <label class="scan-picker">Scan <select id="scan-select"></select></label>
   <span class="spacer"></span>
   <button id="new-scan" class="primary">New scan</button>
@@ -23,15 +23,18 @@
   <fieldset id="theme-choices"><legend>Theme</legend></fieldset>
   <hr>
   <button id="credentials-open">Credentials<span class="hint who" id="menu-who"></span></button>
+  <button id="branding-open">Branding</button>
   <button id="help-open">Help</button>
   <button id="about-open">About AWS Enum</button>
 </div>
 
 <div id="banner" class="banner" hidden></div>
-<section id="progress" class="progress" hidden aria-live="polite">
-  <div class="progress-text"><strong id="progress-title"></strong> <span id="progress-detail"></span></div>
+<div id="scan-state" class="banner state" hidden></div>
+<section id="progress" class="progress" hidden>
+  <div class="progress-text" aria-live="polite"><strong id="progress-title"></strong> <span id="progress-detail"></span></div>
   <div class="track"><div id="progress-bar"></div></div>
   <button id="stop-scan">Stop</button>
+  <ul id="progress-accounts" class="progress-accounts"></ul>
 </section>
 
 <div id="results" hidden>
@@ -60,6 +63,7 @@
     <div id="org-fields" hidden>
       <label>Role to use in each member account <input name="role" placeholder="SecurityAudit" autocomplete="off"></label>
       <label>External ID, if the role needs one <input name="external_id" autocomplete="off"></label>
+      <label>Accounts to scan at the same time <input name="accounts_at_once" type="number" min="1" max="25" value="5"></label>
       <p class="hint">Sign in to a delegated administrator account, such as your security account. AWS recommends keeping the management account for tasks that need it. Accounts without this role are listed as gaps.</p>
     </div>
     <label>Regions <input name="regions" list="region-list" placeholder="All enabled regions" autocomplete="off"></label>
@@ -136,6 +140,30 @@
   </div>
 </dialog>
 
+<dialog id="branding-dialog" aria-labelledby="branding-title">
+  <h2 id="branding-title">Branding</h2>
+  <p>Add your own logo, and a name before “AWS Enum”. Both are saved on this computer.</p>
+  <p class="hint">Preview</p>
+  <div class="brand preview"><img id="preview-logo" alt="" hidden><span id="preview-name"></span></div>
+  <form id="branding-form">
+    <label class="field">Name before “AWS Enum” <input name="prefix" maxlength="40" placeholder="Your company" autocomplete="off"></label>
+    <label class="field">Logo <input name="logo" type="file" accept="image/png,image/jpeg,image/gif,image/webp"></label>
+    <p class="hint">PNG, JPEG, GIF or WebP, up to 512 KB. A square or wide picture with a transparent background works best.</p>
+    <label class="option" id="remove-logo" hidden><input type="checkbox" name="remove_logo"> Remove the current logo</label>
+    <fieldset>
+      <legend>Logo size</legend>
+      <label class="option"><input type="radio" name="logo_size" value="small"> Small</label>
+      <label class="option"><input type="radio" name="logo_size" value="medium"> Medium</label>
+    </fieldset>
+    <p class="error" id="branding-error" role="alert"></p>
+    <div class="actions footer">
+      <button type="button" class="link" id="branding-reset">Reset to AWS Enum</button>
+      <button type="button" id="branding-cancel">Cancel</button>
+      <button type="submit" class="primary">Save branding</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="help-dialog" class="help" aria-labelledby="help-title">
   <h2 id="help-title">Help</h2>
   <details id="help-credentials" name="help" open>
@@ -187,6 +215,7 @@
       <li>Click <b>New scan</b> at the top right.</li>
       <li>Check that the account shown is the one you mean.</li>
       <li>Choose <b>This account only</b>. For a whole organization, choose <b>Every account in the organization</b> and enter the name of a role that exists in each account.</li>
+      <li>An organization is scanned several accounts at a time, and each account is saved when it finishes. If the scan is interrupted, or your sign-in runs out, open it again and click <b>Resume</b>. Finished accounts are not scanned again.</li>
       <li>Leave <b>Regions</b> empty to scan every enabled region, or list a few for a faster scan.</li>
       <li>Click <b>Start scan</b>. The bar at the top shows progress, and <b>Stop</b> ends the scan early.</li>
     </ol>
@@ -196,11 +225,11 @@
   <details id="help-results" name="help">
     <summary>3. Read the results</summary>
     <ol>
-      <li><b>Overview</b> sums up the scan. Start here. The <b>View</b> list has four layouts: a balanced one, and one each for exposure, inventory and incident response.</li>
+      <li><b>Overview</b> sums up the scan. Start here. The <b>View</b> list has four layouts: a balanced one, and one each for exposure, inventory and incident response. In the incident response one, click a cell of the readiness matrix to see the evidence and what is affected.</li>
       <li><b>Exposure</b> lists what the internet or outside accounts can reach, and risky identities. Click a finding to see why it matters.</li>
       <li><b>Visibility</b> shows which logs and detection tools are on in each account and region.</li>
       <li><b>Assets</b> lists everything found. Search by name, address, tag or ID, and click a name for its details. A security group, and anything that uses one, also shows its inbound rules.</li>
-      <li><b>Gaps</b> lists what the scan could not read. Check it before you rely on a clean result.</li>
+      <li><b>Gaps</b> lists what the scan could not read, and says how complete the scan is. Check it before you rely on a clean result. A scan that did not fully cover every account is marked <b>Incomplete</b> above the tabs. To scan some accounts again, such as the ones that denied access, choose their result above the list of accounts and click <b>Scan these accounts again</b>.</li>
     </ol>
     <p>To open an earlier scan, use the <b>Scan</b> list at the top left.</p>
   </details>
@@ -238,6 +267,17 @@
     <p>An IAM user is not a good substitute. In newer AWS accounts that are organized as projects, IAM users cannot have a password, so they would need a long-lived access key.</p>
   </details>
 
+  <details id="help-branding" name="help">
+    <summary>5. Add your own name and logo</summary>
+    <ol>
+      <li>Click the gear at the top right, then <b>Branding</b>.</li>
+      <li>Type the name to show before “AWS Enum”, such as your company, or leave it empty.</li>
+      <li>Under <b>Logo</b>, choose a PNG, JPEG, GIF or WebP picture of up to 512 KB. The preview shows how it will look.</li>
+      <li>Choose <b>Small</b> or <b>Medium</b> and click <b>Save branding</b>.</li>
+    </ol>
+    <p>The name and logo are saved on this computer and are still there the next time you start AWS Enum. To go back, click <b>Reset to AWS Enum</b>.</p>
+  </details>
+
   <details id="help-trouble" name="help">
     <summary>If something goes wrong</summary>
     <dl>
@@ -255,6 +295,8 @@
       <dd>A policy above your account denies it. New AWS accounts do not include every service. GuardDuty and Security Hub, for example, need <a href="https://docs.aws.amazon.com/accounts/latest/reference/activate-advanced-features.html" target="_blank" rel="noopener noreferrer">advanced AWS features</a>. Read that page first: turning them on cannot be undone and removes any spend limit.</dd>
       <dt>Internet-facing shows as unknown</dt>
       <dd>A security group, listener or policy could not be read, so the scan cannot say whether the system is reachable. <b>Gaps</b> shows what was refused.</dd>
+      <dt>A system is kept off the internet by its network path only</dt>
+      <dd>Its security group lets everyone in, but a route or network ACL stops them. It is not exposed now. Limit the security group as well, so that one later change does not expose it.</dd>
       <dt>A log source shows as partly on</dt>
       <dd>It is on, but something is missing, such as some events or some networks, or AWS reports that the logs do not arrive. Select the cell under <b>Visibility</b> to see why.</dd>
       <dt>A lot shows as unknown</dt>

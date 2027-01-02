@@ -1,16 +1,14 @@
 # AWS Enum
 
-AWS Enum shows an analyst what is in an AWS account or a whole organization, in a web page on their own computer. It answers three questions:
+**See what is in your AWS accounts, what the internet can reach, and which logs you would have in an incident.**
 
-- **Assets:** what systems and services do we have, where are they, and who owns them?
-- **Exposure:** what can the internet or an outside account reach?
-- **Visibility:** if something happened, which logs and tools would a responder have?
+AWS Enum is a local workbench for security analysts and account owners. Point it at one AWS account or a whole organization. It lists the systems and services it finds, shows which of them are exposed, and checks the logs and tools that a responder would need. It only reads from AWS, and the results stay on your computer. Use it on accounts you own or are authorized to review.
 
-It only reads from AWS. Use it on accounts you own or are authorized to review.
+**Example:** Two servers have public addresses and allow SSH from anywhere, but only one has a route to the internet. Start with that one, then tighten the security group on the other, because one change could expose it too. AWS Enum works this out from the configuration and does not connect to either server.
 
-## Try it without an AWS account
+## See an example before connecting an account
 
-You need Python 3.10 or later, on macOS or Linux.
+The screenshots come from the built-in demo, which scans a simulated organization with three accounts. To open the demo yourself, you need Python 3.10 or later, on macOS or Linux:
 
 ```sh
 git clone https://github.com/bayanilla/AWS_Enum.git
@@ -18,17 +16,25 @@ cd AWS_Enum
 ./start.sh --demo
 ```
 
-The first run sets everything up in a `.venv` folder, which can take a few minutes. Later runs open the tool right away. Press Ctrl+C in the terminal to stop it.
+The first run sets everything up in a `.venv` folder, which can take a few minutes. Nothing is sent to AWS. When the page opens, choose **Start a scan**, then **Every account in the organization**, and enter `SecurityAudit` as the role. Press Ctrl+C in the terminal to stop the tool.
 
-The demo scans a simulated organization with three accounts. Nothing is sent to AWS.
+[![Overview of the demo organization: counts of accounts, assets, internet-facing assets, findings and gaps, above charts of assets, findings and log coverage](screenshots/overview.png)](screenshots/overview.png)
 
-To set it up by hand instead:
+**Overview:** start here. It sums up the scan and lists what to look at first. The **View** list has four layouts: Balanced (the default), Exposure first, Inventory first and Incident response.
 
-```sh
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e '.[demo]'
-aws-enum ui --demo
-```
+[![Exposure tab with one finding open: two instances that accept connections from anywhere, and what to do about it](screenshots/exposure.png)](screenshots/exposure.png)
+
+**Exposure:** see what the internet or an outside account can reach, and which identities are risky. Select a finding for the affected assets and what to do.
+
+[![Assets tab filtered to internet-facing assets, with the details of one instance open, including its findings and inbound rules](screenshots/assets.png)](screenshots/assets.png)
+
+**Assets:** find out what you have, where it is and who owns it. Search covers every field, so you can paste an IP address, ARN or access key ID from an alert to find what it belongs to. Select an asset for its findings, inbound rules and details.
+
+[![Incident response view of the Overview: a readiness matrix with a row for each account and a column for each log source or tool](screenshots/incident_response.png)](screenshots/incident_response.png)
+
+**Incident response:** check which logs and tools are on before you need them. The readiness matrix has a row for each account, or for each region when you look at a single account. Select a cell to see the evidence and what is affected. The **Visibility** tab has every account and region.
+
+Two more things help with the results. **Gaps** lists everything the scan could not read, so you know what a clean result leaves out. It also says how complete the scan is: a scan that missed accounts is marked **Incomplete** on every tab, with the number of accounts fully scanned. Assets, findings, log sources and gaps all export to CSV.
 
 ## Scan a real account
 
@@ -42,24 +48,15 @@ aws-enum ui --demo
 
 **Help** in the gear menu has a click-by-click guide to connecting, scanning and reading the results.
 
-To scan an **organization**, sign in to a delegated administrator account, such as your security account. It needs permission to list the organization's accounts. The management account also works, but AWS [recommends using it only for tasks that need it](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_best-practices_mgmt-acct.html). Enter the name of a role that exists in every member account and that your profile can assume. Accounts where the role is missing are listed under **Gaps**, and the scan carries on.
+To scan an organization, to scan from the command line or to install by hand, see [Getting started](docs/GETTING_STARTED.md). For hundreds of accounts, see [Large organizations](docs/LARGE_ORGANIZATIONS.md). Before you act on a finding, or take a clean result as good news, [check what the results mean](docs/READING_RESULTS.md).
 
-You can also scan without the page. The result appears in the page the next time you open it. Run `. .venv/bin/activate` first, so that the terminal finds `aws-enum`:
-
-```sh
-aws-enum scan --profile my-profile
-aws-enum scan --profile my-profile --organization --role SecurityAudit --region us-east-1 --region eu-west-1
-```
-
-The Overview has four views in its **View** list: Balanced (the default), Exposure first, Inventory first and Incident response. Your browser remembers your choice.
-
-The gear at the top right has the themes, which are the same seven as in Cyber Terrain Scout. Graphite is the default, with a steel blue accent here, and your browser remembers your choice.
+> **For your computer only.** The page is served to your computer only, and needs the key in the address that `aws-enum` prints. Scans are saved in `~/.aws-enum/scans`, readable only by you. They describe your accounts in detail, so treat them as sensitive. Credentials are never saved or added to a scan.
 
 ## Create a read-only role (recommended)
 
 AWS Enum refuses to send any call that is not on its read-only list. If your sign-in can change things, you can also have AWS refuse them. You create a role that can only read, and AWS Enum uses it through your sign-in. This needs no password and no access key. **Help** in the gear menu has the same steps, with copy buttons.
 
-**Create the role**
+### Create the role
 
 1. In the AWS Console, search for **IAM** and open it.
 2. Click **Roles**, then **Create role**.
@@ -69,7 +66,7 @@ AWS Enum refuses to send any call that is not on its read-only list. If your sig
 
 If you already made the role with only one of the two policies, open it in IAM, click **Add permissions**, then **Attach policies**, and tick the other one.
 
-**Save it as a profile**
+### Save it as a profile
 
 Sign in with `aws login --profile aws-enum`, then run these three commands one at a time. They print nothing when they work.
 
@@ -79,7 +76,7 @@ aws configure set source_profile aws-enum --profile aws-enum-readonly
 aws configure set region "$(aws configure get region --profile aws-enum)" --profile aws-enum-readonly
 ```
 
-**Use it**
+### Use it
 
 1. Open the gear and choose **Credentials**. If you are connected, click **Use a different account**.
 2. Click **A saved AWS profile**, choose **aws-enum-readonly**, and click **Connect**.
@@ -91,7 +88,7 @@ An IAM user is not a good substitute. In newer AWS accounts that are organized a
 
 ## Permissions
 
-`aws-enum policy` prints an IAM policy with exactly the actions the tool uses. To scan an organization, the starting profile also needs `sts:AssumeRole` on the member role, and each member role must trust the account you start from.
+`aws-enum policy` prints an IAM policy with exactly the actions the tool uses. To scan an organization, the starting profile also needs `sts:AssumeRole` on the member role, and each member role must trust the account you start from. [`deploy/aws-enum-readonly-role.yaml`](deploy/aws-enum-readonly-role.yaml) creates that role in every account with CloudFormation StackSets.
 
 Use temporary credentials, such as single sign-on or a role. The tool works with long-lived access keys and with the root user, but it warns you about both.
 
@@ -102,41 +99,31 @@ Read-only is enforced in the tool as well. `aws_enum/permissions.py` lists every
 | Area | Covered |
 | --- | --- |
 | Compute | EC2, Auto Scaling, Lambda, ECS, EKS, ECR, machine images |
-| Network | VPCs, subnets, security groups, network interfaces, Elastic IPs, load balancers, CloudFront, Route 53, API Gateway |
+| Network | VPCs, subnets, route tables and network ACLs (used to work out exposure, not listed as assets), security groups, network interfaces, Elastic IPs, load balancers, CloudFront, Route 53, API Gateway |
 | Data | S3, EBS volumes and snapshots, RDS and Aurora, Redshift, DynamoDB, ElastiCache, OpenSearch, EFS |
 | Identity and keys | IAM users, roles and policies, root user, KMS, Secrets Manager (names only), ACM |
 | Messaging and operations | SQS, SNS, CloudFormation, CloudWatch log groups |
 | Logs and detection | CloudTrail, GuardDuty, Config, Security Hub, Access Analyzer, VPC flow logs, Systems Manager |
 | Everything else | Any resource that has, or once had, a tag, and untagged resources where AWS Resource Explorer is set up |
 
-Search under **Assets** covers every field, so you can paste an IP address, ARN or access key ID from an alert to find what it belongs to.
+## Themes and branding
 
-## Reading the results
+The gear at the top right has the same seven themes as Cyber Terrain Scout. Graphite is the default, and your browser remembers your choice.
 
-- **Check Gaps first.** It lists everything the scan could not read. A check that was refused shows as *Unknown*, never as *Off*. Accounts that could not be opened count as *Unknown* too.
-- **Internet-facing has three answers:** yes, no and *Unknown*. *Unknown* means that a security group, listener or policy could not be read, so check those by hand.
-- **"Partly on" means that something is missing.** A log source that is on but fails to deliver its logs shows as *Partly on*, with the error from AWS.
-- **Inbound rules** are listed on each security group, and on everything that uses it. Select an asset to see them.
-- **Network exposure is worked out, not tested.** It compares public addresses with security group rules. It does not check network ACLs or routes, and it does not connect to anything.
-- **Untagged resources in services not listed above** are found only in regions where AWS Resource Explorer already has an index and a default view. The scan never turns Resource Explorer on, because that would create resources in your account. **Gaps** names the regions where it is missing.
-- **"Not used in 90 days" is a prompt to check,** not proof that something is safe to remove. Some roles exist for yearly or emergency use.
-- **"Outside account" means an account that the scan does not know.** If your profile cannot list the organization, your own other accounts can show up this way.
+To add your logo and a name before "AWS Enum", such as your company, open the gear and choose **Branding**. Logos can be PNG, JPEG, GIF or WebP, up to 512 KB and 2048 by 2048 pixels. Both are saved in `~/.aws-enum/branding.json` and nothing is uploaded.
 
-## Where results are kept
+## Documentation
 
-Scans are saved in `~/.aws-enum/scans`, readable only by you. They describe your accounts in detail, so treat them as sensitive. Delete the files to remove them.
-
-The page is served to your computer only, and needs the key in the address that `aws-enum` prints. Credentials are never saved or added to a scan.
-
-## Development
-
-```sh
-pip install -e '.[dev]'
-pytest
-ruff check . && ruff format --check .
-```
-
-To add a service, write a collector in `aws_enum/collect_regional.py` or `collect_global.py`, and add its API calls to `aws_enum/permissions.py`.
+| I want to… | Start here |
+| --- | --- |
+| Install and open the demo | [Getting started](docs/GETTING_STARTED.md) |
+| Connect an account, click by click | [Scan a real account](#scan-a-real-account), or **Help** in the gear menu |
+| Make sure that AWS refuses any change | [Create a read-only role](#create-a-read-only-role-recommended) |
+| Scan an organization | [Scan an organization](docs/GETTING_STARTED.md#scan-an-organization) |
+| Scan hundreds of accounts, resume a scan, or deploy the role everywhere | [Large organizations](docs/LARGE_ORGANIZATIONS.md) |
+| Scan from the command line | [Scan without the page](docs/GETTING_STARTED.md#scan-without-the-page) |
+| Decide what I can conclude from a result | [Reading results](docs/READING_RESULTS.md) |
+| Contribute or maintain the project | [Development](DEVELOPMENT.md) |
 
 ## License
 
