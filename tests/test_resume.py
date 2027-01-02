@@ -1,9 +1,11 @@
 """Each account is kept apart and saved as it finishes, so an interrupted scan loses nothing and can carry on."""
 
 import json
+import sqlite3
 import stat
 import threading
 import time
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import botocore.client
@@ -155,7 +157,9 @@ def test_resume_needs_the_account_the_scan_started_from(result, tmp_path, monkey
         lambda session: {"Account": "999999999999", "Arn": "arn:aws:iam::999999999999:root"},
     )
     scanner.resume(scan, scanner.resume_options(store.describe(result["id"])), store=store)
-    assert scan.status == "failed" and "started from account" in scan.message
+    assert scan.outcome == "failed" and "started from account" in scan.note
+    # Carrying on could not begin, so what is saved about the scan is as it was.
+    assert store.describe(result["id"])["status"] == "done" and not store.describe(result["id"])["message"]
     assert same_results(store.load(result["id"]), result)
 
 
@@ -278,6 +282,8 @@ def test_the_page_can_resume_a_scan(result, accounts, tmp_path):
     while client.get(f"/api/scans/{result['id']}/progress").json["status"] == "running":
         assert time.time() < deadline
         time.sleep(0.1)
+    ended = client.get(f"/api/scans/{result['id']}/progress").json
+    assert ended["outcome"] == "done" and ended["run"] == {"accounts": 1, "finished": 1, "failed": 0}
     listed = client.get("/api/scans").json[0]
     assert listed["status"] == "done" and not listed["resumable"]
     assert client.post(f"/api/scans/{result['id']}/resume", json={}).status_code == 400
@@ -489,3 +495,244 @@ def test_accounts_export_says_how_far_each_account_got(result, accounts, tmp_pat
     lines = client.get(f"/api/scans/{result['id']}/accounts.csv").text.splitlines()
     assert lines[0] == "account,name,result,regions_scanned,regions_closed_by_policy,note"
     assert len(lines) == 4 and all(",complete,2,0," in line for line in lines[1:])
+
+
+# --- Interrupted more than once, and accounts that are scanned again ----------------------------------
+
+
+class Killed(BaseException):
+    """Stands for the process ending: nothing catches it."""
+
+
+def die(part):
+    raise Killed
+
+
+def end_process(store):
+    """What the system does when a process ends, however it ends: it lets go of the scan's lock."""
+    for lock in store._running.values():
+        lock.close()
+
+
+def counted_twice(loaded):
+    """Log sources that are in the results more than once for the same account and region."""
+    places = Counter((c["account"], c["region"], c["source"]) for c in loaded["checks"])
+    return sum(n - 1 for n in places.values() if n > 1)
+
+
+def noted_as_not_scanned(loaded, account):
+    return sum(c["account"] == account and "was not scanned" in c["note"] for c in loaded["checks"])
+
+
+EVERY_SOURCE = len(REGIONS) * len(scanner.ALL_SOURCES)
+
+
+def stopped_at_production(store, accounts, monkeypatch):
+    """A scan that the person stopped when it reached the second of its three accounts."""
+    scan = scanner.new_scan(options())
+    stop_at(monkeypatch, accounts["production"], lambda part: scan.cancelled.set())
+    scanner.run(scan, options(), store=store)
+    monkeypatch.undo()
+    stopped = store.load(scan.id)
+    assert stopped["status"] == "cancelled"
+    for name in ("production", "development"):  # in the totals as unknown, and not left out of them
+        assert noted_as_not_scanned(stopped, accounts[name]) == EVERY_SOURCE
+    return scan.id
+
+
+def with_a_partly_scanned_account(store, result):
+    """A finished scan whose third account gave some answers and not others."""
+    store.save(result)
+    scan = store.open_scan(result["id"])
+    scan.accounts[2].result = "partial"
+    store.update(scan)
+    return result["id"]
+
+
+def test_a_scan_stopped_carried_on_and_then_killed_counts_nothing_twice(
+    result, accounts, tmp_path, monkeypatch
+):
+    store = Store(tmp_path)
+    scan_id = stopped_at_production(store, accounts, monkeypatch)
+    stop_at(monkeypatch, accounts["development"], die)
+    with pytest.raises(Killed):
+        scanner.resume(store.open_scan(scan_id), scanner.resume_options(store.describe(scan_id)), store=store)
+    monkeypatch.undo()
+    end_process(store)
+
+    reopened = Store(tmp_path)
+    killed = reopened.load(scan_id)
+    assert killed["status"] == "interrupted" and scanner.resumable(reopened.describe(scan_id))
+    assert counted_twice(killed) == 0
+    assert noted_as_not_scanned(killed, accounts["production"]) == 0  # it has answers of its own now
+    assert noted_as_not_scanned(killed, accounts["development"]) == EVERY_SOURCE  # still counted as unknown
+    final = scanner.resume(
+        reopened.open_scan(scan_id), scanner.resume_options(reopened.describe(scan_id)), store=reopened
+    )
+    assert final.status == "done" and same_results(reopened.load(scan_id), result)
+
+
+def test_a_scan_stopped_twice_still_counts_the_account_that_was_not_scanned(
+    result, accounts, tmp_path, monkeypatch
+):
+    store = Store(tmp_path)
+    scan_id = stopped_at_production(store, accounts, monkeypatch)
+    again = store.open_scan(scan_id)
+    stop_at(monkeypatch, accounts["development"], lambda part: again.cancelled.set())
+    scanner.resume(again, scanner.resume_options(store.describe(scan_id)), store=store)
+    monkeypatch.undo()
+    stopped = store.load(scan_id)
+    assert stopped["status"] == "cancelled" and counted_twice(stopped) == 0
+    assert noted_as_not_scanned(stopped, accounts["production"]) == 0
+    assert noted_as_not_scanned(stopped, accounts["development"]) == EVERY_SOURCE
+    assert again.run == {"accounts": 2, "finished": 2, "failed": 1}
+    final = scanner.resume(
+        store.open_scan(scan_id), scanner.resume_options(store.describe(scan_id)), store=store
+    )
+    assert final.status == "done" and same_results(store.load(scan_id), result)
+
+
+@pytest.mark.parametrize("how", ["denied", "stopped", "no answer"])
+def test_a_finished_account_keeps_its_results_when_a_later_scan_of_it_does_not_finish(
+    result, accounts, tmp_path, monkeypatch, how
+):
+    store = Store(tmp_path)
+    scan_id = with_a_partly_scanned_account(store, result)
+    again = store.open_scan(scan_id)
+
+    def fail(part):
+        part.add_asset(Asset(accounts["development"], "us-east-1", "ec2", "instance", "i-half-read"))
+        if how == "denied":
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "Not allowed"}}, "AssumeRole")
+        if how == "stopped":
+            again.cancelled.set()
+        else:
+            part.unreachable, part.accounts[0].tasks_total = 9, 10
+
+    stop_at(monkeypatch, accounts["development"], fail)
+    scanner.resume(again, scanner.resume_options(store.describe(scan_id)), store=store, results=("partial",))
+    found = store.describe(scan_id)
+    assert found["status"] == "done" and not found["message"]  # no account is left to carry on
+    assert again.outcome == ("cancelled" if how == "stopped" else "done")
+    account = found["accounts"][2]
+    assert (account["status"], account["result"]) == ("done", "partial")
+    assert account["message"].startswith(scanner.KEPT)
+    assert same_results(store.load(scan_id), result)  # what it had is all there, and nothing half read
+    assert again.run == {"accounts": 1, "finished": 1, "failed": 1}
+    assert not scanner.resumable(found) and scanner.resumable(found, ("partial",))
+
+
+def test_a_killed_run_that_was_scanning_accounts_again_leaves_the_scan_finished(
+    result, accounts, tmp_path, monkeypatch
+):
+    store = Store(tmp_path)
+    scan_id = with_a_partly_scanned_account(store, result)
+    stop_at(monkeypatch, accounts["development"], die)
+    with pytest.raises(Killed):
+        scanner.resume(
+            store.open_scan(scan_id),
+            scanner.resume_options(store.describe(scan_id)),
+            store=store,
+            results=("partial",),
+        )
+    monkeypatch.undo()
+    end_process(store)
+    reopened = Store(tmp_path)
+    found = reopened.describe(scan_id)
+    assert found["status"] == "done" and not found["message"]  # not "interrupted" with nothing to carry on
+    assert found["finished"] and found["accounts"][2]["result"] == "partial"
+    assert same_results(reopened.load(scan_id), result)
+    assert not scanner.resumable(found) and scanner.resumable(found, ("partial",))
+
+
+def test_a_sign_in_that_runs_out_while_accounts_are_scanned_again_leaves_them_as_they_were(
+    result, accounts, tmp_path, monkeypatch
+):
+    store = Store(tmp_path)
+    scan_id = with_a_partly_scanned_account(store, result)
+    signed_in = {"now": True}
+    real_identify = scanner.identify
+
+    def identify(session):
+        if not signed_in["now"]:
+            raise scanner.ScanError("AWS did not accept these credentials.")
+        return real_identify(session)
+
+    def run_out(part):
+        signed_in["now"] = False
+        raise expired_token()
+
+    monkeypatch.setattr(scanner, "identify", identify)
+    stop_at(monkeypatch, accounts["development"], run_out)
+    again = store.open_scan(scan_id)
+    scanner.resume(again, scanner.resume_options(store.describe(scan_id)), store=store, results=("partial",))
+    assert again.outcome == "paused" and "scan them again" in again.note
+    found = store.describe(scan_id)
+    assert found["status"] == "done" and not found["message"]
+    assert found["accounts"][2]["result"] == "partial" and not found["accounts"][2]["message"]
+    assert same_results(store.load(scan_id), result)
+    assert again.run == {"accounts": 1, "finished": 0, "failed": 0}
+
+
+def test_an_account_that_could_not_be_saved_is_left_as_it_was(accounts, tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    real = store.save_account
+
+    def save(scan, account, part):
+        if account.id == accounts["production"]:
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(scan, account, part)
+
+    monkeypatch.setattr(store, "save_account", save)
+    scan = scanner.run(scanner.new_scan(options()), options(), store=store)
+    assert scan.status == "failed" and "Unexpected error" in scan.message
+    found = store.describe(scan.id)
+    states = {a["id"]: a["status"] for a in found["accounts"]}
+    assert states[accounts["management"]] == "done"
+    assert states[accounts["production"]] == "pending"  # not "done" with nothing saved for it
+    assert scanner.resumable(found)
+    monkeypatch.undo()
+    again = scanner.resume(store.open_scan(scan.id), scanner.resume_options(found), store=store)
+    loaded = store.load(scan.id)
+    assert again.status == "done" and loaded["integrity"]["status"] == "complete"
+    assert counted_twice(loaded) == 0
+
+
+def test_command_line_says_when_scanning_again_could_not_start(result, tmp_path, monkeypatch, capsys):
+    from aws_enum import __main__ as cli
+
+    monkeypatch.setattr(cli, "Store", lambda: Store(tmp_path))
+    scan_id = with_a_partly_scanned_account(Store(tmp_path), result)
+    monkeypatch.setattr(
+        scanner,
+        "identify",
+        lambda session: {"Account": "999999999999", "Arn": "arn:aws:iam::999999999999:root"},
+    )
+    assert cli.main(["resume", scan_id, "--again", "partial"]) == 1
+    assert "started from account" in capsys.readouterr().err
+    found = Store(tmp_path).describe(scan_id)
+    assert found["status"] == "done" and not found["message"]  # the saved scan is as it was
+
+
+def test_the_page_says_when_carrying_on_could_not_start(result, tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    scan_id = with_a_partly_scanned_account(store, result)
+    client = server.create_app(store, key="k").test_client()
+    client.get("/?key=k")
+    monkeypatch.setattr(
+        scanner,
+        "_prepare",
+        lambda *_: (_ for _ in ()).throw(
+            scanner.ScanError("This scan was started from account 1, and so on.")
+        ),
+    )
+    assert client.post(f"/api/scans/{scan_id}/resume", json={"results": ["partial"]}).status_code == 202
+    deadline = time.time() + 30
+    while (ended := client.get(f"/api/scans/{scan_id}/progress").json)["status"] == "running":
+        assert time.time() < deadline
+        time.sleep(0.05)
+    assert ended["outcome"] == "failed" and "started from account" in ended["note"]
+    assert ended["status"] == "done"  # what is saved about the scan is as it was
+    listed = client.get("/api/scans").json[0]
+    assert listed["status"] == "done" and not listed["message"]
+    assert same_results(store.load(scan_id), result)

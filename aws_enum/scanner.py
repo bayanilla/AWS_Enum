@@ -200,17 +200,31 @@ def resume_options(described: dict, external_id: str = "") -> Options:
 
 
 def _finish(scan: Scan, options: Options, session, store: Store | None, left) -> Scan:
-    """Run or carry on a scan. `left` says which accounts of a saved scan to scan, and is None for a new one."""
+    """Run or carry on a scan. `left` says which accounts of a saved scan to scan, and is None for a new one.
+
+    `scan.status` is what is saved: whether the scan is finished, or why accounts are left. `scan.outcome` and
+    `scan.note` say how this run ended, for whoever started it. The two differ when a run could not start, or
+    when it ended badly but left no account unfinished.
+    """
     scan.store = store or scan.store or Store(memory=True)
+    resuming = left is not None
     if not scan.store.claim(scan.id):
         # The other process owns what is saved about this scan, so nothing is written here.
-        scan.status = "failed"
-        scan.message = "This scan is already running in another AWS Enum window or terminal."
+        scan.status = scan.outcome = "failed"
+        scan.message = scan.note = "This scan is already running in another AWS Enum window or terminal."
         return scan
+    # As the store has it: whoever started this run may have marked the scan as running already.
+    was = scan.store.describe(scan.id) if resuming else None
+    saved = (was["status"], was["message"], was["finished"]) if was else None
     scan.status, scan.message, scan.finished = "running", "", None
+    scan.outcome, scan.note = "", ""
+    started = False
     try:
         scan.store.update(scan)
-        _run(scan, options, session or open_session(options.profile), left)
+        session = session or open_session(options.profile)
+        place = _prepare(scan, options, session, resuming)
+        started = True
+        _scan_accounts(scan, options, session, place, left)
         if scan.signed_out.is_set():
             finished = sum(a.status == "done" for a in scan.accounts)
             scan.status = "paused"
@@ -225,16 +239,30 @@ def _finish(scan: Scan, options: Options, session, store: Store | None, left) ->
     except Exception as error:
         log.exception("Scan failed")
         scan.status, scan.message = "failed", f"Unexpected error: {classify(error)[1]}"
-    try:
+    scan.outcome, scan.note = scan.status, scan.message
+    if saved and not started:
+        # Carrying on could not begin, so the saved scan stays as it was.
+        scan.status, scan.message, scan.finished = saved
+    else:
         scan.finished = time.time()
+        settled = bool(scan.accounts) and not any(_left(a) for a in scan.accounts)
+        if settled and (scan.status == "cancelled" or (resuming and scan.status in ("paused", "failed"))):
+            # Every account has finished results, so nothing is left to carry on, however this run ended.
+            scan.status, scan.message = "done", ""
+            if scan.outcome == "paused":
+                scan.note = (
+                    "Your AWS sign-in ran out before every account you chose was scanned again. The others are "
+                    "as they were. Sign in again, then scan them again."
+                )
+    try:
         scan.store.update(scan)
     finally:
         scan.store.release(scan.id)
     return scan
 
 
-def _run(scan: Scan, options: Options, session, left) -> None:
-    resuming = left is not None
+def _prepare(scan: Scan, options: Options, session, resuming: bool) -> Place:
+    """Find out where the scan runs and which accounts it has. Nothing is scanned yet."""
     identity = identify(session)
     own = identity["Account"]
     partition = identity["Arn"].split(":")[1]
@@ -261,15 +289,27 @@ def _run(scan: Scan, options: Options, session, left) -> None:
             scan.accounts += [a for a in members if a.id != own]
     known |= {a.id for a in scan.accounts}
     scan.store.update(scan)
+    # What the scan itself found out is saved before any account is, so that it is there however the run ends.
+    # What an earlier run noted for accounts it did not scan stays until each of them is scanned.
+    scan.store.save_shared(scan, checks=False)
+    return Place(own, partition, home, known)
 
-    place = Place(own, partition, home, known)
+
+def _scan_accounts(scan: Scan, options: Options, session, place: Place, left) -> None:
     scan.slots = threading.BoundedSemaphore(options.calls_at_once)
     # Accounts that finished in an earlier run, or that are suspended or closed, are left as they are.
     waiting = [a for a in scan.accounts if (left or _left)(a)]
+    with scan.lock:
+        scan.run = {"accounts": len(waiting), "finished": 0, "failed": 0}
 
     def one(account: Account) -> None:
-        if not (scan.cancelled.is_set() or scan.signed_out.is_set()):
-            _scan_one(scan, session, account, place, options)
+        if scan.cancelled.is_set() or scan.signed_out.is_set():
+            return
+        went = _scan_one(scan, session, account, place, options)
+        with scan.lock:
+            if went != "aside":  # an account that was set aside is still to be scanned
+                scan.run["finished"] += 1
+                scan.run["failed"] += went != "done"
 
     with ThreadPoolExecutor(options.accounts_at_once, thread_name_prefix="account") as pool:
         list(pool.map(one, waiting))
@@ -287,11 +327,15 @@ class Place:
     known: set[str]  # accounts that are the person's own
 
 
-def _scan_one(scan: Scan, session, account: Account, place: Place, options: Options) -> None:
+def _scan_one(scan: Scan, session, account: Account, place: Place, options: Options) -> str:
     """Scan one account into results of its own, then write them all at once.
 
     An account that fails keeps nothing half read. One whose scan is cut short by the sign-in running out is
-    left as it was, to be scanned again.
+    left as it was, to be scanned again. So is an account that already had finished results, when the new scan
+    of it does not finish: only a finished scan of an account replaces a finished one.
+
+    Returns how it went: "done", "failed", "kept" for earlier results that stay, or "aside" for an account
+    that the sign-in ran out on.
     """
     part = scan.part(account)
     before = replace(account)
@@ -314,31 +358,50 @@ def _scan_one(scan: Scan, session, account: Account, place: Place, options: Opti
             error = error or ScanError("AWS said that the credentials for this account had run out.")
     if scan.signed_out.is_set():
         # Whatever was read came from credentials that were running out, so none of it is kept.
-        for name in ("status", "result", "message", "regions", "blocked", "started", "finished"):
-            setattr(account, name, getattr(before, name))
-        account.tasks_done = account.tasks_total = 0
-        return
+        _put_back(account, before)
+        return "aside"
+    why = ""  # why this scan of the account did not finish
     if error:
         reason, message = classify(error)
-        account.status = "failed"
-        account.message = str(error) if isinstance(error, ScanError) else message
+        why = str(error) if isinstance(error, ScanError) else message
+        account.status, account.message = "failed", why
         account.result = "denied" if reason == "denied" else "failed"
         part = scan.part(account)
-        part.add_gap(Gap(account.id, "global", "Whole account", reason, account.message))
+        part.add_gap(Gap(account.id, "global", "Whole account", reason, why))
     elif scan.cancelled.is_set():
         account.status, account.result = "failed", "stopped"
-        account.message = "Stopped before it finished."
+        account.message = why = "Stopped before it finished."
     elif part.unreachable * 2 > account.tasks_total:
         # What was read is kept, but the account is not counted as scanned, so that carrying on reads it again.
         account.status, account.result = "failed", "failed"
-        account.message = (
+        account.message = why = (
             f"AWS gave no answer to {part.unreachable} of {account.tasks_total} requests in this account, which "
             "points to the network and not to the account. Check the connection, then scan it again."
         )
     else:
         account.status = "done"
         account.result = "partial" if any(unread(g) for g in part.gaps.values()) else "complete"
-    scan.store.save_account(scan, account, part)
+    if why and before.status == "done":
+        _put_back(account, before, f"{KEPT} {why}")
+        return "kept"
+    try:
+        scan.store.save_account(scan, account, part)
+    except BaseException:
+        _put_back(account, before)  # nothing was written, so the account is as it was
+        raise
+    return "failed" if why else "done"
+
+
+KEPT = "A later scan of this account did not finish, so these are the results of the scan before it."
+
+
+def _put_back(account: Account, before: Account, note: str = "") -> None:
+    """Leave an account as it was before this attempt to scan it, which saved nothing."""
+    for name in ("status", "result", "message", "regions", "blocked", "started", "finished"):
+        setattr(account, name, getattr(before, name))
+    account.tasks_done = account.tasks_total = 0
+    if note:
+        account.message = note
 
 
 def _signed_in(session) -> bool:

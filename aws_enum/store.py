@@ -208,6 +208,16 @@ class Store:
                         "WHERE scan_id = ? AND status = 'scanning'",
                         (scan_id,),
                     )
+                    # A run that was only scanning some accounts again leaves every account with finished
+                    # results. Nothing is left to carry on then, so the scan is as finished as it was.
+                    self._db.execute(
+                        "UPDATE scans SET status = 'done', message = '', "
+                        "finished = (SELECT MAX(finished) FROM accounts WHERE scan_id = scans.id) "
+                        "WHERE id = ? AND EXISTS (SELECT 1 FROM accounts WHERE scan_id = scans.id) "
+                        "AND NOT EXISTS (SELECT 1 FROM accounts WHERE scan_id = scans.id "
+                        "AND status != 'done' AND result != 'inactive')",
+                        (scan_id,),
+                    )
 
     def update(self, scan: Scan) -> None:
         """Write the scan's own state and that of its accounts. Results are written by save_account."""
@@ -269,10 +279,29 @@ class Store:
         with self._lock, self._db:
             self._replace(scan.id, account.id, position, rows, names)
             self._write_accounts_one(scan.id, position, asdict(account))
+            # While an account is not scanned, the scan notes its log sources as unknown (see save_shared).
+            # Those notes go where the account now has an answer of its own, in the same step, so that a log
+            # source is never counted twice, whenever the run ends.
+            answered = (
+                ""
+                if account.status == "done"
+                else (
+                    " AND EXISTS (SELECT 1 FROM checks own WHERE own.scan_id = checks.scan_id AND own.owner = "
+                    "checks.account AND own.region = checks.region AND own.source = checks.source)"
+                )
+            )
+            self._db.execute(
+                f"DELETE FROM checks WHERE scan_id = ? AND owner = '' AND account = ?{answered}",
+                (scan.id, account.id),
+            )
             self._recount(scan.id)
 
-    def save_shared(self, scan: Scan) -> None:
-        """Replace the rows that belong to the whole scan: what the scan itself added outside any account."""
+    def save_shared(self, scan: Scan, checks: bool = True) -> None:
+        """Replace the rows that belong to the whole scan: what the scan itself added outside any account.
+
+        Without `checks`, the log sources noted as unknown for accounts that are not scanned yet stay as an
+        earlier run left them. A run says so when it starts, and writes them afresh when it ends.
+        """
         with scan.lock:
             rows = {
                 "assets": [],
@@ -282,6 +311,13 @@ class Store:
             }
         names = {a.id: a.name for a in scan.accounts}
         with self._lock, self._db:
+            if not checks:
+                kept = self._db.execute(
+                    "SELECT account, region, source, status, note, failing FROM checks "
+                    "WHERE scan_id = ? AND owner = ''",
+                    (scan.id,),
+                )
+                rows["checks"] = [dict(row) for row in kept]
             self._replace(scan.id, "", _LAST, rows, names)
             self._recount(scan.id)
 
@@ -546,11 +582,14 @@ class Store:
         return dict(row) if row else {"assets": 0, "findings": 0, "gaps": 0}
 
     def checked(self, scan_id: str, account: str) -> set[tuple[str, str, str]]:
-        """The log sources that already have a result in one account, as (account, region, source)."""
+        """The log sources that a scan of one account gave a result for, as (account, region, source).
+
+        What the scan noted as unknown while the account was not scanned does not count: it is written afresh.
+        """
         with self._lock:
             found = self._db.execute(
-                "SELECT account, region, source FROM checks WHERE scan_id = ? AND account = ?",
-                (scan_id, account),
+                "SELECT account, region, source FROM checks WHERE scan_id = ? AND owner = ? AND account = ?",
+                (scan_id, account, account),
             )
             return {tuple(row) for row in found}
 

@@ -136,8 +136,12 @@ const left = () => scan.accounts.filter((a) => a.status !== "done" && a.result !
 // The external ID of an organization scan is never saved, so carrying on asks for it again.
 const externalField = () => scan.options.external_id && h("input", { class: "external-id", placeholder: "External ID", "aria-label": "External ID", autocomplete: "off" });
 
+let runNote = ""; // what to say once about the run that has just ended
+
 function showState() {
   const whole = scan.integrity, parts = [];
+  if (runNote) parts.push(h("span", {}, runNote, " "));
+  runNote = "";
   const reasons = {
     failed: `This scan failed. ${scan.message}`, cancelled: "This scan was stopped early.", paused: scan.message, interrupted: scan.message,
     running: "Another AWS Enum window or terminal is running this scan. These are the accounts it has finished so far. Choose the scan again to see more.",
@@ -192,19 +196,20 @@ function watch(progress) {
   $("progress").hidden = false;
   document.querySelector(".scan-picker").hidden = true; // it comes back with the result, and would name another scan until then
   clearTimeout(poll);
-  const all = progress.accounts, total = all.length || 1;
+  const all = progress.accounts;
   const active = all.filter((a) => a.status === "scanning");
-  const finished = all.filter((a) => a.status === "done" || a.status === "failed");
-  const failed = finished.filter((a) => a.status === "failed" && a.result !== "inactive").length;
-  const queued = all.length - active.length - finished.length;
+  // The numbers are about the accounts that this run scans. Carrying on, or scanning some accounts again,
+  // leaves the other accounts as they are, and a closed account is never scanned.
+  const run = progress.run, total = run.accounts || 1;
+  const queued = Math.max(0, total - active.length - run.finished);
   const share = (a) => (a.tasks_total ? a.tasks_done / a.tasks_total : 0);
   $("progress-title").textContent = !active.length ? "Starting" : active.length === 1 ? `Scanning ${active[0].name || active[0].id}` : `Scanning ${active.length} accounts at once`;
-  $("progress-detail").textContent = total === 1
-    ? `${count(progress.counts.assets, "asset")} found so far.`
-    : `${finished.length.toLocaleString()} of ${count(total, "account")} finished${failed ? `, ${failed.toLocaleString()} without a result` : ""}. ${queued.toLocaleString()} waiting. ${count(progress.counts.assets, "asset")} saved so far.`;
-  const overall = (finished.length + active.reduce((sum, a) => sum + share(a), 0)) / total;
+  $("progress-detail").textContent = all.length <= 1 || !run.accounts
+    ? `${count(progress.counts.assets, "asset")} ${all.length <= 1 ? "found" : "saved"} so far.`
+    : `${run.finished.toLocaleString()} of ${count(total, "account")} finished${run.failed ? `, ${run.failed.toLocaleString()} without a result` : ""}. ${queued.toLocaleString()} waiting. ${count(progress.counts.assets, "asset")} saved so far.`;
+  const overall = (run.finished + active.reduce((sum, a) => sum + share(a), 0)) / total;
   $("progress-bar").style.width = `${Math.max(2, overall * 100)}%`;
-  $("progress-accounts").replaceChildren(...(total > 1 ? active.map((a) => {
+  $("progress-accounts").replaceChildren(...(all.length > 1 ? active.map((a) => {
     const bar = h("div", {});
     bar.style.width = `${Math.max(2, share(a) * 100)}%`;
     return h("li", {}, h("span", {}, a.name || a.id), h("div", { class: "track" }, bar), h("span", { class: "muted" }, a.tasks_total ? `${a.tasks_done} of ${a.tasks_total}` : "starting"));
@@ -215,6 +220,8 @@ function watch(progress) {
       const next = await api(`/api/scans/${progress.id}/progress`);
       if (next.status === "running") return watch(next);
       $("progress").hidden = true;
+      // A run can end badly and leave the scan as finished as it was. Then the scan's own state does not say so.
+      runNote = next.outcome !== next.status ? next.note : "";
       await refreshScans(progress.id);
     } catch (error) {
       $("progress").hidden = true;

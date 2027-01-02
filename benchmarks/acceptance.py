@@ -5,8 +5,9 @@
     python benchmarks/acceptance.py same --accounts 25
 
 `scale` scans the organization and reports time, memory, and whether every account got the right findings.
-`recovery` kills the scan part way, carries on in a new process, and compares with a scan that was never
-interrupted. `same` compares one account at a time with several at once.
+`recovery` interrupts one scan three times, each in a new process: killed, stopped, and killed again. It checks
+what is saved after each, carries on, and compares the end result with a scan that was never interrupted.
+`same` compares one account at a time with several at once.
 
 The AWS side is moto, in memory. Times show the tool's own work, not AWS response times or throttling.
 """
@@ -125,39 +126,59 @@ def scale(args) -> int:
 
 
 def _child(args) -> int:
-    """One process of the recovery check: start a scan and die part way, or carry one on."""
+    """One process of the recovery check: start or carry on a scan, and perhaps end part way.
+
+    `--die-after` ends the process with no clean-up once that many more accounts are saved, as when the
+    computer loses power. `--stop-after` stops the scan the way the Stop button does.
+    """
     kinds = build(args.accounts)
     store = Store(Path(args.folder))
-    if args.child == "start":
-        finished = []
-        real = store.save_account
-
-        def save_then_die(scan, account, part):
-            real(scan, account, part)
-            finished.append(account.id)
-            if len(finished) >= args.die_after:
-                os._exit(9)  # no clean-up of any kind, as when the computer loses power
-
-        store.save_account = save_then_die
-        scanner.run(scanner.new_scan(options(args.at_once)), options(args.at_once), store=store)
-        return 1  # it should have died
-    scanned = []
-    real_scan = scanner._scan_account
+    stages = Path(args.folder, "stages.json")
+    scanned, saved, running = [], [], {}
+    real_scan, real_save = scanner._scan_account, store.save_account
 
     def count(part, session, account, *rest):
         scanned.append(account.id)
         return real_scan(part, session, account, *rest)
 
-    scanner._scan_account = count
+    def save(scan, account, part):
+        real_save(scan, account, part)
+        saved.append(account.id)
+        if args.die_after and len(saved) >= args.die_after:
+            os._exit(9)
+        if args.stop_after and len(saved) >= args.stop_after:
+            running["scan"].cancelled.set()
+
+    scanner._scan_account, store.save_account = count, save
     before = 0
-    if args.child == "resume":
+    if args.child == "carry":
         scan_id = store.ids()[0]
         described = store.describe(scan_id)
-        before = sum(a["status"] == "done" for a in described["accounts"])
-        assert described["status"] == "interrupted", described["status"]
-        scanner.resume(store.open_scan(scan_id), scanner.resume_options(described), store=store)
+        # What the run before this one left behind, before anything is added to it.
+        left = store.export(scan_id)
+        done = sorted(a["id"] for a in described["accounts"] if a["status"] == "done")
+        found = json.loads(stages.read_text()) if stages.exists() else []
+        found.append(
+            {
+                "status": described["status"],
+                "accounts_finished": len(done),
+                "finished": done,
+                "rows_saved_twice": twice(left),
+                "accounts_with_wrong_findings": len(
+                    simulate.wrong_accounts(left, {k: v for k, v in kinds.items() if k in done})
+                ),
+            }
+        )
+        stages.write_text(json.dumps(found))
+        before = len(done)
+        assert scanner.resumable(described), described["status"]
+        running["scan"] = store.open_scan(scan_id)
+        scanner.resume(running["scan"], scanner.resume_options(described), store=store)
     else:
-        scan_id = scanner.run(scanner.new_scan(options(args.at_once)), options(args.at_once), store=store).id
+        running["scan"] = scanner.new_scan(options(args.at_once))
+        scan_id = scanner.run(running["scan"], options(args.at_once), store=store).id
+    if args.die_after:
+        return 1  # it should have died
     found = report(store, scan_id, kinds)
     found |= {"accounts_finished_before": before, "accounts_scanned_now": len(scanned)}
     Path(args.folder, "report.json").write_text(
@@ -174,24 +195,19 @@ def _child(args) -> int:
 
 
 def recovery(args) -> int:
-    def child(kind: str, folder: str) -> dict:
-        command = [
-            sys.executable,
-            __file__,
-            "recovery",
-            "--accounts",
-            str(args.accounts),
-            "--at-once",
-            str(args.at_once),
-            "--child",
-            kind,
-            "--folder",
-            folder,
-            "--die-after",
-            str(args.die_after or args.accounts // 2),
-        ]
+    """Interrupt one scan three times, carry it on each time, and compare it with a scan that ran straight.
+
+    It is killed, then stopped the way the Stop button stops it, then killed again. What is saved is checked
+    after each of them, before anything is added.
+    """
+    share = args.die_after or max(1, args.accounts // 4)
+
+    def child(kind: str, folder: str, die: int = 0, stop: int = 0) -> dict:
+        command = [sys.executable, __file__, "recovery", "--child", kind, "--folder", folder]
+        command += ["--accounts", str(args.accounts), "--at-once", str(args.at_once)]
+        command += ["--die-after", str(die), "--stop-after", str(stop)]
         code = subprocess.run(command).returncode
-        if kind == "start":
+        if die:
             assert code == 9, f"the scan was meant to be killed, and ended with {code}"
             assert (Path(folder) / DATABASE).exists()
             return {}
@@ -199,20 +215,46 @@ def recovery(args) -> int:
         return json.loads(Path(folder, "report.json").read_text())
 
     with tempfile.TemporaryDirectory() as interrupted, tempfile.TemporaryDirectory() as straight:
-        child("start", interrupted)
-        resumed = child("resume", interrupted)
+        child("start", interrupted, die=share)
+        child("carry", interrupted, stop=share)
+        child("carry", interrupted, die=share)
+        resumed = child("carry", interrupted)
+        stages = json.loads(Path(interrupted, "stages.json").read_text())
         whole = child("whole", straight)
     same = resumed["identity"] == whole["identity"]
+    how = ("killed", "stopped", "killed")
+    kept = all(
+        set(one["finished"]) <= set(next_["finished"]) for one, next_ in zip(stages, stages[1:], strict=False)
+    )
+    grew = all(
+        next_["accounts_finished"] >= one["accounts_finished"] + share
+        for one, next_ in zip(stages, stages[1:], strict=False)
+    )
     found = resumed["report"] | {
-        "accounts_killed_after": args.die_after or args.accounts // 2,
+        "interrupted": [
+            {
+                "how": how[i],
+                "status_found": stage["status"],
+                "accounts_finished": stage["accounts_finished"],
+                "rows_saved_twice": stage["rows_saved_twice"],
+                "accounts_with_wrong_findings": stage["accounts_with_wrong_findings"],
+            }
+            for i, stage in enumerate(stages)
+        ],
+        "every_finished_account_was_kept": kept,
         "same_as_a_scan_that_was_never_interrupted": same,
     }
     print(json.dumps(found, indent=2))
-    kept = found["accounts_finished_before"] >= found["accounts_killed_after"]
+    clean = not any(stage["rows_saved_twice"] or stage["accounts_with_wrong_findings"] for stage in stages)
+    states = [stage["status"] for stage in stages] == ["interrupted", "cancelled", "interrupted"]
     not_repeated = found["accounts_scanned_now"] == found["accounts"] - found["accounts_finished_before"]
+    ok = same and kept and grew and clean and states and not_repeated
     return (
         0
-        if same and kept and not_repeated and not found["rows_saved_twice"] and found["status"] == "done"
+        if ok
+        and stages[0]["accounts_finished"] >= share
+        and not found["rows_saved_twice"]
+        and found["status"] == "done"
         else 1
     )
 
@@ -243,8 +285,12 @@ def main() -> int:
     )
     parser.add_argument("--at-once", type=int, default=scanner.ACCOUNTS_AT_ONCE)
     parser.add_argument(
-        "--die-after", type=int, default=0, help="recovery: kill the scan after this many accounts"
+        "--die-after",
+        type=int,
+        default=0,
+        help="recovery: interrupt the scan each time this many more accounts are saved; default is a quarter",
     )
+    parser.add_argument("--stop-after", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--child", default="", help=argparse.SUPPRESS)
     parser.add_argument("--folder", default="", help=argparse.SUPPRESS)
     args = parser.parse_args()

@@ -172,8 +172,14 @@ class Scan:
     def __init__(self, scan_id: str, options: dict, store=None):
         self.id = scan_id
         self.options = options
-        self.status = "running"  # running | done | cancelled | failed
+        # What is saved: running, done, or why accounts are left (cancelled | failed | paused | interrupted).
+        self.status = "running"
         self.message = ""
+        # How the run of it in this process ended, for whoever started that run. A run that scans some accounts
+        # again can fail and leave the scan as finished as it was.
+        self.outcome = ""
+        self.note = ""
+        self.run = {"accounts": 0, "finished": 0, "failed": 0}  # the accounts that this run scans
         self.started = time.time()
         self.finished: float | None = None
         self.caller = ""
@@ -243,6 +249,8 @@ class Scan:
 
     def progress(self) -> dict:
         result = self.describe()
+        with self.lock:
+            result["outcome"], result["note"], result["run"] = self.outcome, self.note, dict(self.run)
         if self.store:
             # Several accounts can be under way at once, so the totals add them up.
             under_way = [a for a in result["accounts"] if a["status"] == "scanning"]

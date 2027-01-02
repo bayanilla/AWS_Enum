@@ -186,8 +186,8 @@ def _saved(args) -> int:
 
 
 def _report(scan, store: Store, out: Path | None) -> int:
-    if scan.status == "failed":
-        print(scan.message, file=sys.stderr)
+    if scan.outcome == "failed":
+        print(scan.note, file=sys.stderr)
         return 1
     described = store.describe(scan.id)
     counts, whole = described["counts"], described["integrity"]
@@ -197,14 +197,15 @@ def _report(scan, store: Store, out: Path | None) -> int:
         f"The scan is {whole['status']}.",
         file=sys.stderr,
     )
-    if scan.status == "paused":
-        print(f"{scan.message} To carry on: aws-enum resume {scan.id}", file=sys.stderr)
+    if scan.outcome == "paused":
+        carry_on = f" To carry on: aws-enum resume {scan.id}" if scan.status == "paused" else ""
+        print(f"{scan.note}{carry_on}", file=sys.stderr)
     if out:
         store.export_file(scan.id, out)
         print(out)
     else:
         print(f"Saved as {scan.id} in {store.folder}. Open the UI to read it, or add --out for a JSON file.")
-    return 3 if scan.status == "paused" else 0
+    return 3 if scan.outcome == "paused" else 0
 
 
 def _in_use(port: int) -> bool:
