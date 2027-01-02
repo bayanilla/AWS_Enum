@@ -76,6 +76,7 @@ td { overflow-wrap: anywhere; }
 td.fixed { white-space: nowrap; }
 tbody tr:hover { background: var(--hover); }
 .muted { color: var(--muted); }
+.chip { margin-left: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 11px; color: var(--muted); }
 .tag { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--neutral); }
 .dot.critical { background: var(--critical); } .dot.high { background: var(--serious); } .dot.medium { background: var(--warning); }

@@ -147,9 +147,14 @@ def _production(session) -> None:
     admin = _group(session, region, vpc, "bastion", [22])
     inside = _group(session, region, vpc, "internal", [5432], "10.20.0.0/16")
     _host(session, region, subnet, admin, "bastion-01", True, "optional")
-    _host(session, region, subnet, web, "web-01", True, "required")
+    web_host = _host(session, region, subnet, web, "web-01", True, "required")
     _host(session, region, subnet, inside, "billing-worker", False, "required")
     ec2 = session.client("ec2")
+    ip = ec2.allocate_address(Domain="vpc")["AllocationId"]
+    ec2.associate_address(AllocationId=ip, InstanceId=web_host)
+    web_instance = ec2.describe_instances(InstanceIds=[web_host])["Reservations"][0]["Instances"][0]
+    interface = web_instance["NetworkInterfaces"][0]["NetworkInterfaceId"]
+    ec2.assign_private_ip_addresses(NetworkInterfaceId=interface, SecondaryPrivateIpAddressCount=1)
     unrouted = ec2.create_subnet(VpcId=vpc, CidrBlock="10.20.2.0/24")["Subnet"]["SubnetId"]
     _host(session, region, unrouted, admin, "report-runner", True, "required")
     volume = ec2.create_volume(AvailabilityZone="us-east-1a", Size=40)["VolumeId"]

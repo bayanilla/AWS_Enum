@@ -294,3 +294,12 @@ def test_an_account_limited_to_its_home_region_is_reported_once(accounts, monkey
         assert status(result, account["id"], "us-east-2", source) == ("blocked" if named else "unknown")
     assert len(result["gaps"]) < 15
     assert any(a["type"] == "bucket" for a in result["assets"])  # S3 was asked through the open region
+
+
+def test_instance_addresses(result):
+    web = next(a for a in result["assets"] if a["name"] == "web-01")["details"]
+    eip = next(a for a in result["assets"] if a["type"] == "elastic ip")["details"]
+    assert len(web["private_ips"]) == 2  # primary first, then the secondary the demo adds
+    assert web["private_ips"] == web["network_interfaces"][0]["private_ips"]
+    assert web["public_ips"] == web["elastic_ips"] == [eip["public_ip"]]
+    assert eip["attached_to"] == next(a for a in result["assets"] if a["name"] == "web-01")["id"]

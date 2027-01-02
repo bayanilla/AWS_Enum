@@ -77,6 +77,11 @@ _COLUMNS = {
     "gaps": "account, region, what, reason, message, count",
 }
 _LISTED = "key, name, id, type, account, region, state, public"
+# The addresses the assets table shows, so a page does not carry every asset's full details.
+_ADDRESS_KEYS = ("private_ips", "public_ips", "elastic_ips", "private_ip", "public_ip")
+_ADDRESSES = "json_object({}) AS addresses".format(
+    ", ".join(f"'{k}', json_extract(details, '$.{k}')" for k in _ADDRESS_KEYS)
+)
 _PUBLIC = {"yes": "public = 1", "no": "public = 0", "unknown": "public IS NULL"}
 _ORDER = {
     "assets": "position, type, name, key",
@@ -736,10 +741,16 @@ class Store:
             )
             hidden = self._all(f"SELECT COUNT(*) FROM assets WHERE {place} AND gone = 1", place_params)[0][0]
         rows = self._all(
-            f"SELECT {_LISTED} FROM assets WHERE {where} ORDER BY {_ORDER['assets']} LIMIT ? OFFSET ?",
+            f"SELECT {_LISTED}, {_ADDRESSES} FROM assets WHERE {where} ORDER BY {_ORDER['assets']} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         )
-        return {"total": total, "deleted": deleted, "hidden": hidden, "rows": [self._listed(r) for r in rows]}
+        listed = []
+        for row in rows:
+            found = self._listed(row)
+            addresses = json.loads(found.pop("addresses"))
+            found["details"] = {k: v for k, v in addresses.items() if v is not None}
+            listed.append(found)
+        return {"total": total, "deleted": deleted, "hidden": hidden, "rows": listed}
 
     @staticmethod
     def _listed(row: sqlite3.Row) -> dict:
