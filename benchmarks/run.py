@@ -28,6 +28,9 @@ def main() -> int:
         "--accounts", type=int, default=25, help="member accounts, besides the management account"
     )
     parser.add_argument("--at-once", type=int, default=None, help="accounts scanned at the same time")
+    parser.add_argument(
+        "--delay", type=float, default=0, help="seconds each AWS call takes, to stand for the network"
+    )
     args = parser.parse_args()
 
     demo.start_empty()
@@ -37,7 +40,9 @@ def main() -> int:
 
     options = scanner.Options(organization=True, role=demo.ROLE, regions=simulate.REGIONS)
     if args.at_once is not None:
-        options.account_workers = args.at_once
+        options.accounts_at_once = args.at_once
+    if args.delay:
+        simulate.slow_down(args.delay)
     began = time.perf_counter()
     scan = scanner.run(scanner.new_scan(options), options)
     scanned = time.perf_counter() - began
@@ -50,6 +55,8 @@ def main() -> int:
         json.dumps(
             {
                 "accounts": len(kinds),
+                "accounts_at_once": options.accounts_at_once,
+                "seconds_each_call_waits": args.delay,
                 "status": result["status"],
                 "accounts_done": sum(a["status"] == "done" for a in result["accounts"]),
                 "assets": len(result["assets"]),

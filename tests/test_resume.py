@@ -2,6 +2,7 @@
 
 import json
 import stat
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -15,8 +16,9 @@ from aws_enum.store import DATABASE, Store
 REGIONS = ["us-east-1", "eu-west-1"]
 
 
-def options():
-    return scanner.Options(organization=True, role=demo.ROLE, regions=list(REGIONS))
+def options(at_once=1):
+    """One account at a time, so that a test can say which accounts were finished when something went wrong."""
+    return scanner.Options(organization=True, role=demo.ROLE, regions=list(REGIONS), accounts_at_once=at_once)
 
 
 def rows(result, kind):
@@ -277,3 +279,51 @@ def test_the_page_can_resume_a_scan(result, accounts, tmp_path):
     assert listed["status"] == "done" and not listed["resumable"]
     assert client.post(f"/api/scans/{result['id']}/resume", json={}).status_code == 400
     assert same_results(client.get(f"/api/scans/{result['id']}").json, result)
+
+
+def test_accounts_scanned_together_give_the_same_results_as_one_at_a_time(result, accounts):
+    together = scanner.Options(organization=True, role=demo.ROLE, regions=list(REGIONS), accounts_at_once=3)
+    scan = scanner.run(scanner.new_scan(together), together)
+    assert scan.status == "done"
+    one_by_one = scanner.Options(organization=True, role=demo.ROLE, regions=list(REGIONS), accounts_at_once=1)
+    assert same_results(scan.to_dict(), scanner.run(scanner.new_scan(one_by_one), one_by_one).to_dict())
+    assert same_results(scan.to_dict(), result)
+
+
+def test_calls_at_once_are_limited_across_accounts(accounts, monkeypatch):
+    limited = scanner.Options(
+        organization=True, role=demo.ROLE, regions=["us-east-1"], accounts_at_once=3, calls_at_once=4
+    )
+    lock, now, most = threading.Lock(), [0], [0]
+    real = scanner._collect_now
+
+    def counted(task):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        try:
+            time.sleep(0.01)
+            return real(task)
+        finally:
+            with lock:
+                now[0] -= 1
+
+    monkeypatch.setattr(scanner, "_collect_now", counted)
+    under_way = []
+    real_one = scanner._scan_one
+    monkeypatch.setattr(
+        scanner,
+        "_scan_one",
+        lambda scan, *rest: (
+            under_way.append(sum(a.status == "scanning" for a in scan.accounts)) or real_one(scan, *rest)
+        ),
+    )
+    assert scanner.run(scanner.new_scan(limited), limited).status == "done"
+    assert most[0] == 4
+    assert max(under_way) >= 1  # more than one account was under way at the same time
+
+
+def test_at_once_settings_are_checked():
+    for wrong in ({"accounts_at_once": 0}, {"accounts_at_once": 26}, {"calls_at_once": 3}):
+        with pytest.raises(scanner.ScanError):
+            scanner.new_scan(scanner.Options(**wrong))

@@ -6,8 +6,10 @@ import difflib
 import logging
 import re
 import secrets
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import boto3
@@ -30,7 +32,11 @@ from .permissions import guard
 from .store import STOPPED, Store, unread
 
 log = logging.getLogger(__name__)
-WORKERS = 24
+WORKERS = 24  # collectors at once in one account
+ACCOUNTS_AT_ONCE = 5
+# Collectors at once across every account. Five accounts would use 120 without it. AWS limits requests for each
+# account and region apart, so this protects this computer and its connection more than it protects AWS.
+CALLS_AT_ONCE = 64
 ALL_SOURCES = (*SOURCES, "VPC flow logs", "Host access")
 _ROLE = re.compile(r"[\w+=,.@/-]{1,512}")
 _REGION = re.compile(r"[a-z]{2,}(-[a-z]+)+-\d+")
@@ -52,8 +58,14 @@ class Options:
     role: str = ""
     external_id: str = ""
     regions: list[str] = field(default_factory=list)  # empty means every enabled region
+    accounts_at_once: int = ACCOUNTS_AT_ONCE
+    calls_at_once: int = CALLS_AT_ONCE
 
     def validate(self) -> None:
+        if not 1 <= self.accounts_at_once <= 25:
+            raise ScanError("Accounts at once must be between 1 and 25.")
+        if not 4 <= self.calls_at_once <= 512:
+            raise ScanError("Calls at once must be between 4 and 512.")
         if self.organization and not self.role:
             raise ScanError("Give the name of the role to use in each member account.")
         if self.role and not _ROLE.fullmatch(self.role):
@@ -86,6 +98,8 @@ def new_scan(options: Options) -> Scan:
         "role": options.role,
         "regions": options.regions,
         "external_id": bool(options.external_id),  # whether one was used, never the ID itself
+        "accounts_at_once": options.accounts_at_once,
+        "calls_at_once": options.calls_at_once,
     }
     return Scan(f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(3)}", shown)
 
@@ -159,6 +173,8 @@ def resume_options(described: dict, external_id: str = "") -> Options:
         saved.get("role", ""),
         external_id,
         list(saved.get("regions") or []),
+        int(saved.get("accounts_at_once") or ACCOUNTS_AT_ONCE),
+        int(saved.get("calls_at_once") or CALLS_AT_ONCE),
     )
 
 
@@ -218,12 +234,16 @@ def _run(scan: Scan, options: Options, session, resuming: bool) -> None:
     scan.store.update(scan)
 
     place = Place(own, partition, home, known)
-    for account in scan.accounts:
-        if scan.cancelled.is_set() or scan.signed_out.is_set():
-            break
-        if account.status == "done" or account.result == "inactive":
-            continue  # finished in an earlier run, or suspended or closed
-        _scan_one(scan, session, account, place, options)
+    scan.slots = threading.BoundedSemaphore(options.calls_at_once)
+    # Finished in an earlier run, or suspended or closed, are left as they are.
+    waiting = [a for a in scan.accounts if a.status != "done" and a.result != "inactive"]
+
+    def one(account: Account) -> None:
+        if not (scan.cancelled.is_set() or scan.signed_out.is_set()):
+            _scan_one(scan, session, account, place, options)
+
+    with ThreadPoolExecutor(options.accounts_at_once, thread_name_prefix="account") as pool:
+        list(pool.map(one, waiting))
     unfinished = [a for a in scan.accounts if a.status != "done" and a.result != "inactive"]
     _add_unchecked(scan, unfinished, options)
     scan.store.save_shared(scan)
@@ -369,6 +389,8 @@ def _assume(session, account: str, place: Place, options: Options):
         extra_args=extra,
     )
     core = botocore.session.Session()
+    # AWS's description of each service is read from disk once for the scan, not once for each account.
+    core.register_component("data_loader", source.get_component("data_loader"))
     core._credentials = DeferredRefreshableCredentials(fetcher.fetch_credentials, "assume-role")
     assumed = boto3.Session(botocore_session=core, region_name=place.home)
     guard(assumed)
@@ -416,7 +438,7 @@ def _scan_account(scan: Scan, session, account: Account, place: Place, wanted: l
     with scan.lock:
         scan.tasks_done, scan.tasks_total = 0, len(first) + len(tagged) + len(explored)
         account.tasks_done, account.tasks_total = 0, scan.tasks_total
-    with ThreadPoolExecutor(WORKERS) as pool:
+    with ThreadPoolExecutor(WORKERS, thread_name_prefix="collect") as pool:
         list(pool.map(_collect, first))
         list(pool.map(_collect, tagged))
         list(pool.map(_collect, explored))
@@ -425,6 +447,11 @@ def _scan_account(scan: Scan, session, account: Account, place: Place, wanted: l
 
 
 def _collect(task: tuple[Context, str, object]) -> None:
+    with task[0].scan.slots or nullcontext():
+        _collect_now(task)
+
+
+def _collect_now(task: tuple[Context, str, object]) -> None:
     ctx, label, function = task
     try:
         if ctx.scan.halted:

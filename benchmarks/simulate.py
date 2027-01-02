@@ -6,7 +6,10 @@ before the scan runs. The AWS side is moto, in memory. Nothing here touches a re
 
 from __future__ import annotations
 
+import time
+
 import boto3
+import botocore.client
 
 from aws_enum import demo
 
@@ -81,6 +84,17 @@ def _quiet(session, account: str) -> None:
 
 
 _SEED = {"exposed": _exposed, "identity": _identity, "quiet": _quiet}
+
+
+def slow_down(seconds: float) -> None:
+    """Make every AWS call wait, as a real one waits for the network. moto answers at once otherwise."""
+    real = botocore.client.BaseClient._make_api_call
+
+    def call(self, operation, arguments):
+        time.sleep(seconds)
+        return real(self, operation, arguments)
+
+    botocore.client.BaseClient._make_api_call = call
 
 
 def wrong_accounts(result: dict, kinds: dict[str, str]) -> list[str]:

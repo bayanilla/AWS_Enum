@@ -37,6 +37,18 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--external-id", default="")
     scan.add_argument("--region", action="append", default=[], help="repeat for more; default is all enabled")
     scan.add_argument(
+        "--accounts-at-once",
+        type=int,
+        default=scanner.ACCOUNTS_AT_ONCE,
+        help=f"how many accounts of an organization to scan at the same time; default {scanner.ACCOUNTS_AT_ONCE}",
+    )
+    scan.add_argument(
+        "--calls-at-once",
+        type=int,
+        default=scanner.CALLS_AT_ONCE,
+        help=f"the most services to read at the same time, across every account; default {scanner.CALLS_AT_ONCE}",
+    )
+    scan.add_argument(
         "--out", type=Path, help="also write the result as a JSON file; it is always saved for the UI"
     )
 
@@ -62,7 +74,15 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _scan(args) -> int:
-    options = scanner.Options(args.profile, args.organization, args.role, args.external_id, args.region)
+    options = scanner.Options(
+        args.profile,
+        args.organization,
+        args.role,
+        args.external_id,
+        args.region,
+        args.accounts_at_once,
+        args.calls_at_once,
+    )
     try:
         scan = scanner.new_scan(options)
     except scanner.ScanError as error:

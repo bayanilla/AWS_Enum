@@ -231,9 +231,18 @@ def _options(body) -> scanner.Options:
     regions = body.get("regions") or []
     if not isinstance(regions, list) or not all(isinstance(r, str) for r in regions):
         raise scanner.ScanError("Regions must be a list of region names.")
+    try:
+        at_once = {
+            name: int(body[name])
+            for name in ("accounts_at_once", "calls_at_once")
+            if body.get(name) not in (None, "")
+        }
+    except (TypeError, ValueError) as error:
+        raise scanner.ScanError("Accounts at once and calls at once must be whole numbers.") from error
     return scanner.Options(
         organization=bool(body.get("organization")),
         role=str(body.get("role") or "").strip(),
         external_id=str(body.get("external_id") or "").strip(),
         regions=regions,
+        **at_once,
     )

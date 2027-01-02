@@ -193,13 +193,14 @@ class Scan:
         self.cancelled = threading.Event()
         self.expired = threading.Event()  # AWS said that the credentials used here have run out
         self.signed_out = threading.Event()  # the sign-in behind the whole scan has run out
+        self.slots = None  # limits how many collectors run at once, across every account
         self.store = store  # where finished accounts are kept; None for a scan that lives in memory only
 
     def part(self, account: Account) -> Scan:
         """An empty set of results for one account. It shares only the signals to stop."""
         part = Scan(self.id, self.options)
         part.accounts = [account]
-        part.cancelled, part.signed_out = self.cancelled, self.signed_out
+        part.cancelled, part.signed_out, part.slots = self.cancelled, self.signed_out, self.slots
         return part
 
     @property
