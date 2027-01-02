@@ -284,7 +284,7 @@
     <summary>6. Ask the assistant</summary>
     <p>The assistant answers questions about a scan. It reads the scan records that your question is about and the matching pages of AWS documentation, and it marks each statement with its source, such as <b>S1</b> for a scan record or <b>D2</b> for a documentation page. Click a mark to see the source. It cannot call AWS or change anything.</p>
     <ol>
-      <li>Start the model. In a terminal, go to the AWS Enum folder and run this once. The first time, it downloads about 3.5 GB.
+      <li>Start the model. In a terminal, go to the AWS Enum folder and run this once. The first time, it downloads about 8 GB.
         <div class="command"><code>docker compose up -d</code><button type="button">Copy</button></div>
         On a Mac, <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Ollama</a> without Docker answers faster, because Docker on a Mac cannot use the graphics chip. <code>docs/ASSISTANT.md</code> in the AWS Enum folder shows how.</li>
       <li>Open a scan and click the <b>Ask</b> tab. Type a question, such as “Which roles can another account use?”, and click <b>Ask</b>.</li>

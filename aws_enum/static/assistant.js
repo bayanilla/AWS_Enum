@@ -35,7 +35,8 @@ function explain({ title, severity, asset }) {
 // Bold, code and citation labels inside one line of model text.
 function inline(text, onCite) {
   const parts = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[(?:[SD]\d+)\](?:\[(?:[SD]\d+)\])*)/g;
+  // A citation is [S1], several in a row, or several in one pair of brackets: [S1, D2]. assistant.py reads them alike.
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|(?:\[[SD]\d+(?:,\s*[SD]\d+)*\])+)/g;
   let last = 0;
   for (const match of text.matchAll(pattern)) {
     parts.push(text.slice(last, match.index));
@@ -195,7 +196,7 @@ async function openAssistant() {
   }
   $("cloud-locked").hidden = settings.cloud_allowed;
   form.model_local.value = settings.provider === "local" ? settings.model : "";
-  form.model_local.placeholder = settings.provider === "local" ? settings.model : "qwen3.5:4b";
+  form.model_local.placeholder = settings.local_default;
   form.base_url_local.value = settings.provider === "local" ? settings.base_url : "";
   form.base_url_local.placeholder = "http://localhost:11434/v1";
   form.model_cloud.value = settings.provider !== "local" ? settings.model : "";

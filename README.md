@@ -118,7 +118,7 @@ The model runs on your computer. Start it once, in the AWS Enum folder, with Doc
 docker compose up -d
 ```
 
-The first run downloads about 3.5 GB. After that, neither the model nor the documentation needs the internet, and no question or scan record leaves your computer. On a Mac, [Ollama](https://ollama.com/download) without Docker answers faster. The assistant cannot call AWS or change anything.
+The first run downloads about 8 GB and keeps about 5 GB of it. After that, neither the model nor the documentation needs the internet, and no question or scan record leaves your computer. On a Mac, [Ollama](https://ollama.com/download) without Docker answers faster. The assistant cannot call AWS or change anything.
 
 If your organization allows it, you can connect Amazon Bedrock in your own account, the Anthropic API or the OpenAI API instead. This is off until you turn it on. Names and IDs are then replaced with placeholders before anything is sent, and `AWS_ENUM_CLOUD_AI=off` removes the choice. [The assistant](docs/ASSISTANT.md) explains every setup, what an answer is based on and what is sent.
 
@@ -146,4 +146,4 @@ To add your logo and a name before "AWS Enum", such as your company, open the ge
 
 AWS Enum is available under the [PolyForm Noncommercial License 1.0.0](LICENSE), the same license as Cyber Terrain Scout. If you are evaluating it for a business or planning any commercial use, confirm permission with the project owner first. This summary does not change the license.
 
-The file in [docs-index](docs-index/README.md) is not part of that. It holds AWS documentation, © Amazon Web Services, Inc. or its affiliates, and is available under CC BY-SA 4.0. The model in the container, Qwen 3.5, and Ollama have their own licenses, Apache 2.0 and MIT.
+The file in [docs-index](docs-index/README.md) is not part of that. It holds AWS documentation, © Amazon Web Services, Inc. or its affiliates, and is available under CC BY-SA 4.0. The model in the container, Google's Gemma 4, and Ollama have their own licenses, Apache 2.0 and MIT.
