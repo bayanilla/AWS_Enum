@@ -361,14 +361,19 @@ function details(asset) {
   const facts = (entries) => h("dl", { class: "facts" }, entries.filter(([, v]) => v !== "" && v !== undefined).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, value(v))]));
   const tags = Object.entries(asset.tags);
   const related = scan.findings.filter((f) => f.asset === asset.key);
-  $("asset-body").replaceChildren(
-    h("div", { class: "drawer-head" }, h("h2", {}, asset.name), h("button", { onclick: () => $("asset-dialog").close() }, "Close")),
+  openDrawer(asset.name,
     facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", asset.type === "security group" ? "" : exposed(asset)]]),
     ...(related.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, related.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)))))] : []),
     ...inboundRules(asset),
     h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules").map(([k, v]) => [title(k), v])),
     "administrator" in asset.details && h("p", { class: "hint" }, ADMIN_LIMIT),
     h("h2", {}, "Tags"), tags.length ? facts(tags) : h("p", { class: "muted" }, "No tags."));
+}
+
+function openDrawer(heading, ...body) {
+  $("asset-body").replaceChildren(
+    h("div", { class: "drawer-head" }, h("h2", {}, heading), h("button", { onclick: () => $("asset-dialog").close() }, "Close")),
+    ...body.filter(Boolean));
   if (!$("asset-dialog").open) $("asset-dialog").showModal(); // a link inside it can lead to another asset
   $("asset-dialog").scrollTop = 0;
 }
