@@ -377,7 +377,11 @@ def _bucket(ctx: Context, s3, bucket: dict, region: str, account_block: dict, ac
             "exposure",
             "S3 bucket is public",
             f"Opened to everyone by {how}.{caveat}",
-            "Turn on Block Public Access unless the bucket is meant to serve public files.",
+            # Two of the four settings only stop new public policies and access lists. Name the two that close
+            # what is open now, so that nobody turns on the wrong one and believes that the bucket is closed.
+            "Unless the bucket is meant to serve public files, turn on all four Block Public Access settings. "
+            "RestrictPublicBuckets closes access through the bucket policy it has now, and IgnorePublicAcls "
+            "through its access list. BlockPublicPolicy and BlockPublicAcls only stop new ones.",
             asset,
         )
         if logging_ok and not (logging or {}).get("LoggingEnabled"):

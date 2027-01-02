@@ -130,9 +130,9 @@ def _install_docs() -> None:
     """Unpack the AWS documentation index that came with this copy, the first time and after an update."""
     try:
         if docs.install_shipped():
-            print("Unpacked the AWS documentation that the assistant answers from.")
+            print("Unpacked the copy of the AWS documentation that comes with AWS Enum.")
     except (docs.DocsError, OSError) as error:
-        print(f"The AWS documentation for the assistant could not be unpacked: {error}", file=sys.stderr)
+        print(f"The copy of the AWS documentation could not be unpacked: {error}", file=sys.stderr)
 
 
 def _scan(args) -> int:

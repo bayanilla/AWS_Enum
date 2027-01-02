@@ -14,6 +14,8 @@ To add a service, write a collector in `aws_enum/collect_regional.py` or `collec
 
 `aws_enum/assistant.py` chooses the scan records for a question, and `aws_enum/docs.py` builds and searches the AWS documentation index. Like the page, the assistant asks the store small questions (`Store.summary`, `Store.asset`, `Store.named`) and must never need a whole scan. The model gets no tools. Anything that goes to a cloud model passes through `Redactor` first.
 
+The assistant is off by default (`Settings.on`). In the page, anything with the class `assistant-only` shows only while it is on. It gives no advice on fixes: `aws_enum/fixes.py` holds the AWS page for each finding and takes advice out of a model's answer. A new finding needs a page there, and a test fails without one. Add wording that gets past the check to `tests/test_fixes.py` first.
+
 The index in `docs-index/` is a data file under CC BY-SA 4.0. [Its README](docs-index/README.md) says how to build it again. `container/Dockerfile` and `compose.yaml` hold the local model. Its name is `DEFAULT_LOCAL_MODEL` in `aws_enum/assistant.py`. To change the default, change it there, in those two files and in `docs/ASSISTANT.md`: a test fails until all four agree.
 
 ## Large organizations

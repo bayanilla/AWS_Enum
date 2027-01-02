@@ -22,7 +22,9 @@ def index(tmp_path_factory):
 @pytest.fixture
 def helper(index, tmp_path, monkeypatch):
     monkeypatch.delenv("AWS_ENUM_CLOUD_AI", raising=False)
-    return Assistant(tmp_path / "assistant.json", index)
+    helper = Assistant(tmp_path / "assistant.json", index)
+    helper.switch(True)
+    return helper
 
 
 class FakeModel:
@@ -250,10 +252,10 @@ def test_names_inside_details_and_questions_are_private(store, result):
 
 
 def test_a_local_answer_cites_and_is_checked(helper, model, store, result):
-    model.answer = "<think>hmm</think>Grant iam:PassRole [D1], never iam:PassRoles [S1]."
+    model.answer = "<think>hmm</think>It is iam:PassRole [D1], never iam:PassRoles [S1]."
     answer = helper.ask(store, result["id"], "What does iam:PassRole allow?")
     assert answer["mode"] == "answer"
-    assert answer["answer"] == "Grant iam:PassRole [D1], never iam:PassRoles [S1]."
+    assert answer["answer"] == "It is iam:PassRole [D1], never iam:PassRoles [S1]."
     assert answer["unknown_names"] == ["iam:PassRoles"]
     assert answer["cited"] == ["D1", "S1"]
     assert answer["sent_to"] == "" and not answer["redacted"]
@@ -264,7 +266,7 @@ def test_a_local_answer_cites_and_is_checked(helper, model, store, result):
 
 
 def test_marks_in_one_pair_of_brackets_are_cited(helper, model, store, result):
-    model.answer = "Grant iam:PassRole [S1, D1]. See [D2]."
+    model.answer = "It is iam:PassRole [S1, D1]. The guide says so [D2]."
     assert helper.ask(store, result["id"], "What does iam:PassRole allow?")["cited"] == ["D1", "D2", "S1"]
 
 
@@ -272,7 +274,7 @@ def test_explain_looks_up_the_finding_title(helper, model, store, result, monkey
     seen = []
     monkeypatch.setattr(helper, "_passages", lambda queries, services, limit: seen.extend(queries) or [])
     answer = helper.ask(store, result["id"], EXPLAIN, snapshot_click(result))
-    assert seen == [SNAPSHOT, f"{SNAPSHOT}. {public_snapshot(result)['next_step']}"]
+    assert seen == [SNAPSHOT, f"{SNAPSHOT}. {public_snapshot(result)['detail']}"]
     assert answer["sources"][1]["asset"] == public_snapshot(result)["asset"]
 
 
@@ -282,6 +284,41 @@ def test_without_a_local_model_the_docs_still_answer(helper, model, store, resul
     assert answer["mode"] == "search"
     assert "docker compose up -d" in answer["note"]
     assert answer["passages"][0]["title"] == "iam:PassRole"
+
+
+def test_the_assistant_is_off_until_it_is_turned_on(index, model, store, result, tmp_path):
+    new = Assistant(tmp_path / "new.json", index)
+    assert not new.settings.on and new.settings.describe()["on"] is False
+    for refused in (lambda: new.ask(store, result["id"], "Anything public?"), new.test):
+        with pytest.raises(AssistantError, match="off"):
+            refused()
+    assert not model.calls
+    new.switch(True)
+    new.settings.update({"provider": "local", "model": "another:1b"})  # other settings leave the switch alone
+    new.save()
+    again = Assistant(tmp_path / "new.json", index)
+    assert again.settings.on and again.settings.model == "another:1b"
+    again.switch(False)
+    assert not Settings.load(tmp_path / "new.json").on
+
+
+def test_an_answer_is_shown_without_its_advice(helper, model, store, result):
+    model.answer = (
+        "Anyone can copy this snapshot [S1]. Set `BlockPublicPolicy=true` to close it [D1].\n\n"
+        "**What to do:** Make it private [D2]."
+    )
+    answer = helper.ask(store, result["id"], "How do I fix this?", snapshot_click(result))
+    assert answer["answer"] == "Anyone can copy this snapshot [S1]."
+    assert answer["withheld"] == 2 and answer["cited"] == ["S1"]
+    assert answer["fixes"][0]["finding"] == SNAPSHOT
+    assert answer["fixes"][0]["url"].startswith("https://docs.aws.amazon.com/ebs/")
+
+
+def test_the_model_is_told_not_to_advise_and_never_reads_a_fix(helper, model, store, result):
+    helper.ask(store, result["id"], EXPLAIN, snapshot_click(result))
+    assert "give no advice" in model.calls[0]["system"]
+    scan = model.calls[0]["messages"][-1]["content"].split("</scan>")[0]
+    assert "next_step" not in scan and public_snapshot(result)["next_step"] not in scan
 
 
 def test_a_cloud_model_gets_tokens_not_identifiers(helper, model, store, result):
@@ -332,6 +369,16 @@ def test_settings_route(client, monkeypatch):
     monkeypatch.setenv("AWS_ENUM_CLOUD_AI", "off")
     refused = client.post("/api/assistant", json={"provider": "openai", "acknowledged": True})
     assert refused.status_code == 400 and "turned off" in refused.get_json()["error"]
+
+
+def test_switch_route(client, model, result):
+    path = f"/api/scans/{result['id']}/ask"
+    assert client.post("/api/assistant/switch", json={"on": False}).get_json()["on"] is False
+    refused = client.post(path, json={"question": "Anything public?"})
+    assert refused.status_code == 400 and "off" in refused.get_json()["error"] and not model.calls
+    assert client.post("/api/assistant/switch", data={"on": "true"}).status_code == 415
+    assert client.post("/api/assistant/switch", json={"on": True}).get_json()["on"] is True
+    assert client.post(path, json={"question": "Anything public?"}).status_code == 200
 
 
 def test_ask_route(client, model, result):

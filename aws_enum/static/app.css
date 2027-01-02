@@ -56,7 +56,7 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; pad
 #pasted { display: block; width: 100%; margin-top: 6px; -webkit-text-security: disc; font: 12px ui-monospace, monospace; resize: vertical; }
 #sso { margin-top: 14px; }
 #sso-status { white-space: pre-wrap; overflow-wrap: anywhere; }
-.menu hr { border: 0; border-top: 1px solid var(--line); margin: 0 0 8px; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .empty { max-width: 560px; margin: 12vh auto; padding: 0 20px; }
 .empty p { color: var(--muted); }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; min-width: 0; }
@@ -232,7 +232,8 @@ td.number { text-align: right; font-variant-numeric: tabular-nums; }
 .account-tools a { margin-left: auto; }
 input.external-id { width: 19em; }
 
-/* Assistant */
+/* Assistant. It is off until the gear menu turns it on, and then assistant.js sets data-assistant on the page. */
+:root:not([data-assistant="on"]) .assistant-only { display: none; }
 .banner.cloud { background: var(--hover); border-left: 4px solid var(--warning); }
 .ask-form textarea { display: block; width: 100%; resize: vertical; }
 .ask-form .actions { margin-top: 8px; }

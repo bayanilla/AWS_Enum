@@ -106,13 +106,15 @@ Read-only is enforced in the tool as well. `aws_enum/permissions.py` lists every
 | Logs and detection | CloudTrail, GuardDuty, Config, Security Hub, Access Analyzer, VPC flow logs, Systems Manager |
 | Everything else | Any resource that has, or once had, a tag, and untagged resources where AWS Resource Explorer is set up |
 
-## Ask the assistant
+## The assistant (preview)
 
-The **Ask** tab answers questions about a scan in plain language, and **Explain with the assistant** on a finding says why it matters and what to do. Each answer is written from the scan records your question is about and from a copy of AWS documentation that comes with AWS Enum, and it cites both.
+AWS Enum has an assistant that is off until you turn it on. Nothing above needs it. To turn it on, open the gear menu and tick **Assistant (preview)**. The **Ask** tab and the **Explain** buttons then appear. Clear the box to hide them again.
 
-[![Ask tab with an explanation of a public S3 bucket: why it matters, what to do, and the scan records and AWS documentation pages the answer cites](screenshots/assistant.png)](screenshots/assistant.png)
+**Explain with the assistant** on a finding says what it means and why it matters, and the **Ask** tab answers questions about a scan in plain language. Each answer is written from the scan records your question is about and from a copy of AWS documentation that comes with AWS Enum, and it cites both. The assistant does not say how to fix anything, because a model can give a fix that does not work. It links the AWS documentation page on the fix instead.
 
-The model runs on your computer. Start it once, in the AWS Enum folder, with Docker:
+[![Ask tab with an explanation of a public S3 bucket: what it means, why it matters, the AWS documentation page on the fix, and the sources the answer cites](screenshots/assistant.png)](screenshots/assistant.png)
+
+The model that writes the answers runs on your computer. Start it once, in the AWS Enum folder, with Docker:
 
 ```sh
 docker compose up -d
@@ -139,7 +141,7 @@ To add your logo and a name before "AWS Enum", such as your company, open the ge
 | Scan hundreds of accounts, resume a scan, or deploy the role everywhere | [Large organizations](docs/LARGE_ORGANIZATIONS.md) |
 | Scan from the command line | [Scan without the page](docs/GETTING_STARTED.md#scan-without-the-page) |
 | Decide what I can conclude from a result | [Reading results](docs/READING_RESULTS.md) |
-| Ask questions about a scan, offline or with a cloud model | [The assistant](docs/ASSISTANT.md) |
+| Turn on the assistant, and ask questions about a scan offline or with a cloud model | [The assistant](docs/ASSISTANT.md) |
 | Contribute or maintain the project | [Development](DEVELOPMENT.md) |
 
 ## License

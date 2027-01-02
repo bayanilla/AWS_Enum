@@ -697,7 +697,8 @@ def eks(ctx: Context):
                 "exposure",
                 "Kubernetes API is reachable from the internet",
                 "The cluster endpoint accepts connections from any address. Sign-in is still required.",
-                "Limit the public endpoint to known addresses or make it private.",
+                "Turn on the private endpoint, so that nodes keep working. Then limit the public endpoint to known "
+                "addresses, or turn it off.",
                 asset,
             )
         if huge:
@@ -706,7 +707,8 @@ def eks(ctx: Context):
                 "exposure",
                 "Kubernetes API is open to a very wide range of addresses",
                 f"Not the whole internet, but {', '.join(huge)} can reach it. Sign-in is still required.",
-                "Limit the public endpoint to known addresses or make it private.",
+                "Turn on the private endpoint, so that nodes keep working. Then limit the public endpoint to known "
+                "addresses, or turn it off.",
                 asset,
             )
         if "audit" not in log_types:
