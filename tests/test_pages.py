@@ -109,6 +109,13 @@ def test_asset_filters_and_search(client, result, accounts):
     )
 
 
+def test_asset_rows_carry_only_their_addresses(client, result):
+    web = next(a for a in result["assets"] if a["name"] == "web-01")
+    row = next(a for a in get(client, result, "assets", text="web-01")["rows"] if a["key"] == web["key"])
+    wanted = ("private_ips", "public_ips", "elastic_ips")
+    assert row["details"] == {k: web["details"][k] for k in wanted}
+
+
 def test_one_asset_comes_with_its_findings_and_security_groups(client, result):
     bastion = next(a for a in result["assets"] if a["name"] == "bastion-01")
     found = get(client, result, "asset", key=bastion["key"])

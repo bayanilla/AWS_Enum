@@ -338,6 +338,19 @@ function flag(a) {
 }
 const assetLink = (a) => h("button", { class: "link", onclick: () => details(a.key) }, a.name);
 
+// Addresses of an asset, primary first. Scans before the address columns saved one of each.
+const ips = (a, kind) => a.details[`${kind}_ips`] || [a.details[`${kind}_ip`]].filter(Boolean);
+const isElastic = (a, ip) => a.type === "elastic ip" || (a.details.elastic_ips || []).includes(ip);
+const address = (a, ip) => [ip, isElastic(a, ip) && h("span", { class: "chip", title: "Elastic IP" }, "EIP")];
+
+function addressCell(a, kind) {
+  const list = ips(a, kind);
+  const all = list.map((ip) => (isElastic(a, ip) ? `${ip} (Elastic IP)` : ip)).join("\n");
+  return h("td", { class: "fixed", ...(list.length > 1 && { title: all }) },
+    list.length > 0 && address(a, list[0]),
+    list.length > 1 && h("span", { class: "muted" }, ` +${list.length - 1}`));
+}
+
 async function assetTable() {
   const found = await nextPage("assets", { ...place(), text: filters.text, type: filters.type, category: filters.category, public: filters.public, gone: filters.gone });
   const cells = (a) => h("tr", {},
@@ -346,12 +359,14 @@ async function assetTable() {
     h("td", {}, names[a.account] || a.account),
     h("td", { class: "fixed" }, a.region),
     h("td", {}, a.state),
+    addressCell(a, "private"),
+    addressCell(a, "public"),
     h("td", { class: "fixed" }, { yes: "Yes", unknown: "Unknown", no: "" }[exposed(a)]));
   const toggle = (value, text) => h("button", { class: "link", onclick: () => show("Assets", { text: "", type: "", category: "", public: "", gone: value }) }, text);
   return [h("p", { class: "muted" }, count(found.total - found.deleted, "asset"),
     found.deleted > 0 && ` and ${count(found.deleted, "deleted instance")}`, ". ",
     found.hidden > 0 && [`${count(found.hidden, "deleted instance")} not counted. `, toggle("yes", "Show")], filters.gone && toggle("", "Show all assets")),
-    table(["Name", "Type", "Account", "Region", "State", "Internet-facing"], found.rows.map(cells), found.total - found.rows.length)];
+    table(["Name", "Type", "Account", "Region", "State", "Private IP", "Public IP", "Internet-facing"], found.rows.map(cells), found.total - found.rows.length)];
 }
 
 // One line for each severity and title. Its rows are fetched when it is opened.
@@ -479,6 +494,16 @@ function inboundRules({ asset, group_ids: ids, groups, group_names: known }) {
     rows.length > 0 && table(["Ports", "Source", "Description", ...(own ? [] : ["Group"])], rows)].filter(Boolean);
 }
 
+// Every address of an instance, one row per network interface.
+function addresses(asset) {
+  const list = asset.details.network_interfaces;
+  if (!list?.length) return [];
+  const lines = (values) => values.map((ip) => h("div", {}, address(asset, ip)));
+  return [h("h2", {}, "Addresses"), table(["Network interface", "Private", "Public", "IPv6"], list.map((n) => h("tr", {},
+    h("td", { class: "fixed" }, n.id), h("td", { class: "fixed" }, lines(n.private_ips)), h("td", { class: "fixed" }, lines(n.public_ips)), h("td", {}, lines(n.ipv6)))))];
+}
+const ADDRESS_DETAILS = ["network_interfaces", "private_ips", "public_ips", "elastic_ips", "ipv6"]; // shown under Addresses
+
 async function details(key) {
   let found;
   try {
@@ -493,8 +518,9 @@ async function details(key) {
   openDrawer(asset.name,
     facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", asset.type === "security group" ? "" : exposed(asset)]]),
     ...(found.findings.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, found.findings.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)))))] : []),
+    ...addresses(asset),
     ...inboundRules(found),
-    h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules").map(([k, v]) => [title(k), v])),
+    h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules" && !(asset.details.network_interfaces && ADDRESS_DETAILS.includes(k))).map(([k, v]) => [title(k), v])),
     "administrator" in asset.details && h("p", { class: "hint" }, ADMIN_LIMIT),
     h("h2", {}, "Tags"), tags.length ? facts(tags) : h("p", { class: "muted" }, "No tags."));
 }

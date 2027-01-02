@@ -134,6 +134,7 @@ def analyze(scan: Scan, account: str) -> None:
     assets = [a for a in scan.assets.values() if a.account == account]
     groups = {a.id: a for a in assets if a.type == "security group"}
     _warehouse_subnets(assets)
+    _elastic_ips(assets)
     _network_exposure(scan, assets, groups, Paths(scan, account))
     _old_metadata(scan, assets)
     _unencrypted(scan, assets)
@@ -227,6 +228,14 @@ def _warehouse_subnets(assets: list[Asset]) -> None:
                 subnets.get((a.region, a.details.get("vpc"), p)) for p in a.details.get("private_ips", [])
             }
             a.details["subnets"] = sorted(found - {None})
+
+
+def _elastic_ips(assets: list[Asset]) -> None:
+    """Mark which public addresses of instances and network interfaces are the account's Elastic IPs."""
+    elastic = {a.details.get("public_ip") for a in assets if a.type == "elastic ip"}
+    for a in assets:
+        if a.type in ("instance", "network interface") and a.details.get("public_ips"):
+            a.details["elastic_ips"] = [ip for ip in a.details["public_ips"] if ip in elastic]
 
 
 # What a network load balancer without security groups accepts.
