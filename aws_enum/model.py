@@ -193,6 +193,7 @@ class Scan:
         self.cancelled = threading.Event()
         self.expired = threading.Event()  # AWS said that the credentials used here have run out
         self.signed_out = threading.Event()  # the sign-in behind the whole scan has run out
+        self.unreachable = 0  # collectors that got no answer from AWS at all
         self.slots = None  # limits how many collectors run at once, across every account
         self.store = store  # where finished accounts are kept; None for a scan that lives in memory only
 

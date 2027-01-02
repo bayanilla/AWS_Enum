@@ -209,3 +209,20 @@ button:disabled {
 @media (max-width: 600px) {
   .columns-chart > div > :last-child { font-size: 11px; }
 }
+
+/* How complete a scan is, and a scan that can carry on */
+.banner.state { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-left: 4px solid var(--warning); }
+.state-actions { display: inline-flex; gap: 8px; margin-left: auto; }
+.integrity { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--warning); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 16px; }
+.integrity.complete { border-left-color: var(--good, var(--accent)); }
+.integrity h2 { margin-top: 0; display: flex; gap: 12px; align-items: center; }
+.integrity p b { font-size: 22px; }
+.verdict { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--warning); color: var(--ink); }
+.verdict.complete { border-color: var(--line); }
+td.number { text-align: right; font-variant-numeric: tabular-nums; }
+.progress-accounts { grid-column: 1 / -1; list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 4px 24px; }
+.progress-accounts li { display: grid; grid-template-columns: minmax(0, 1fr) 90px auto; gap: 8px; align-items: center; font-size: 13px; }
+.progress-accounts li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.account-tools a { margin-left: auto; }
+input.external-id { width: 14em; }

@@ -9,12 +9,15 @@ import io
 import json
 import os
 import zipfile
+from contextlib import suppress
 
 import boto3
 from moto import mock_aws
 from moto.backends import get_backend
 from moto.core.responses import ActionResult
 from moto.ec2.responses.elastic_block_store import ElasticBlockStore
+
+from .permissions import ALLOWED
 
 OUTSIDE_ACCOUNT = "999988887777"
 ROLE = "SecurityAudit"
@@ -34,10 +37,11 @@ def start_empty() -> None:
     )
     _honour_public_snapshot_filter()
     mock_aws().start()
-    # moto loads a service when it is first called. These two load each other, which can lock up when the scan
-    # calls both at once, so load them now.
-    for service in ("elb", "elbv2"):
-        get_backend(service)
+    # moto loads a service when it is first called. Loading two at once from different threads can lock up or
+    # fail, which a scan of several accounts would do, so load every service the scan reads now.
+    for service in ALLOWED:
+        with suppress(Exception):  # moto does not simulate every service
+            get_backend(service)
 
 
 def start() -> dict[str, str]:

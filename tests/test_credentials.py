@@ -76,7 +76,7 @@ def test_pasted_credentials_are_used_but_never_shown_or_saved(client, tmp_path):
     while client.get(f"/api/scans/{scan_id}/progress").json["status"] == "running":
         assert time.time() < deadline
         time.sleep(0.1)
-    saved = client.get(f"/api/scans/{scan_id}")
+    saved = client.get(f"/api/scans/{scan_id}/export.json")
     on_disk = b"".join(path.read_bytes() for path in tmp_path.iterdir()).decode(errors="replace")
     seen = (
         response.text

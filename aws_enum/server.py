@@ -36,6 +36,7 @@ def create_app(
     branding = branding or BrandingFile()
     credentials = Credentials()
     running: dict[str, scanner.Scan] = {}
+    app.config["RUNNING"] = running
     start_lock = threading.Lock()
 
     @app.before_request
@@ -85,6 +86,7 @@ def create_app(
             policy=iam_policy(),
             version=__version__,
             folder=str(store.folder),
+            accounts_at_once=scanner.ACCOUNTS_AT_ONCE,
         )
 
     @app.get("/api/branding")
@@ -146,14 +148,15 @@ def create_app(
     def login():
         return jsonify(credentials.login()), 202
 
-    def listed(described: dict) -> dict:
+    def listed(described: dict, live: bool = False) -> dict:
+        """One line of the list of scans. `live` means that this copy of AWS Enum is running it now."""
         keep = ("id", "status", "message", "started", "accounts", "counts", "integrity")
-        return {**{k: described[k] for k in keep}, "resumable": scanner.resumable(described)}
+        return {**{k: described[k] for k in keep}, "resumable": scanner.resumable(described), "live": live}
 
     @app.get("/api/scans")
     def scans():
         live = {s.id: s.progress() for s in running.values() if s.status == "running"}
-        found = [listed(p) for p in live.values()]
+        found = [listed(p, live=True) for p in live.values()]
         for scan_id in store.ids():
             if scan_id not in live and len(found) < 50:
                 found.append(listed(store.describe(scan_id)))
@@ -181,12 +184,22 @@ def create_app(
     @app.post("/api/scans/<scan_id>/resume")
     def resume(scan_id):
         body = request.get_json()
+        body = body if isinstance(body, dict) else {}
         described = store.describe(scan_id) or abort(404)
-        if not scanner.resumable(described):
+        results = body.get("results") or []
+        if not isinstance(results, list) or not all(r in scanner.AGAIN for r in results):
+            raise scanner.ScanError("Those accounts cannot be scanned again.")
+        if described["status"] == "running":
             raise scanner.ScanError(
-                "Every account in this scan is finished, so there is nothing to carry on."
+                "This scan is still running, here or in another AWS Enum window or terminal."
             )
-        external_id = str((body if isinstance(body, dict) else {}).get("external_id") or "").strip()
+        if not scanner.resumable(described, tuple(results)):
+            raise scanner.ScanError(
+                "No account in this scan has that result."
+                if results
+                else "Every account in this scan is finished, so there is nothing to carry on."
+            )
+        external_id = str(body.get("external_id") or "").strip()
         if described["options"].get("external_id") and not external_id:
             raise scanner.ScanError(
                 "This scan used an external ID, which is not saved. Enter it again to carry on."
@@ -196,7 +209,7 @@ def create_app(
         session = credentials.session()
         scanner.identify(session)
         scan = store.open_scan(scan_id)
-        launch(scan, lambda: scanner.resume(scan, options, session, store))
+        launch(scan, lambda: scanner.resume(scan, options, session, store, tuple(results)))
         return jsonify(scan.progress()), 202
 
     @app.get("/api/scans/<scan_id>/progress")
@@ -210,18 +223,104 @@ def create_app(
         scan.cancelled.set()
         return jsonify(scan.progress())
 
+    # The page never loads a whole scan. It asks for the scan's state, a summary, or one page of rows.
+
+    def found(scan_id: str) -> dict:
+        return store.describe(scan_id) or abort(404)
+
+    def wanted() -> dict:
+        names = (
+            "text",
+            "account",
+            "region",
+            "type",
+            "category",
+            "public",
+            "gone",
+            "severity",
+            "title",
+            "source",
+        )
+        return {
+            **{name: request.args.get(name, "") for name in names},
+            "areas": [a for a in request.args.get("areas", "").split(",") if a],
+        }
+
+    def window() -> tuple[int, int]:
+        try:
+            offset, limit = int(request.args.get("offset", 0)), int(request.args.get("limit", 200))
+        except ValueError:
+            abort(400)
+        return max(0, offset), max(1, min(limit, 500))
+
     @app.get("/api/scans/<scan_id>")
     def one(scan_id):
-        return jsonify(store.load(scan_id) or abort(404))
+        store.ids()  # picks up scans that earlier versions saved as files
+        described = found(scan_id)
+        live = scan_id in running and running[scan_id].status == "running"
+        return jsonify({**listed(described, live), **described, **store.facets(scan_id)})
+
+    @app.get("/api/scans/<scan_id>/export.json")
+    def export_json(scan_id):
+        described = found(scan_id)
+        del described["version"]
+        name = f"attachment; filename=aws-enum-{scan_id}.json"
+        return Response(
+            store.json_pieces(scan_id, described),
+            mimetype="application/json",
+            headers={"Content-Disposition": name},
+        )
+
+    @app.get("/api/scans/<scan_id>/summary")
+    def summary(scan_id):
+        found(scan_id)
+        return jsonify(store.summary(scan_id, request.args.get("account", "")))
+
+    @app.get("/api/scans/<scan_id>/assets")
+    def assets(scan_id):
+        found(scan_id)
+        return jsonify(store.assets(scan_id, wanted(), *window()))
+
+    @app.get("/api/scans/<scan_id>/asset")
+    def asset(scan_id):
+        found(scan_id)
+        return jsonify(store.asset(scan_id, request.args.get("key", "")) or abort(404))
+
+    @app.get("/api/scans/<scan_id>/finding-groups")
+    def finding_groups(scan_id):
+        found(scan_id)
+        return jsonify(store.finding_groups(scan_id, wanted()))
+
+    @app.get("/api/scans/<scan_id>/findings")
+    def findings(scan_id):
+        found(scan_id)
+        return jsonify(store.findings(scan_id, wanted(), *window()))
+
+    @app.get("/api/scans/<scan_id>/places")
+    def places(scan_id):
+        found(scan_id)
+        return jsonify(store.places(scan_id, wanted(), *window()))
+
+    @app.get("/api/scans/<scan_id>/gaps")
+    def gaps(scan_id):
+        found(scan_id)
+        return jsonify(store.gaps(scan_id, wanted(), *window()))
+
+    @app.get("/api/scans/<scan_id>/evidence")
+    def evidence(scan_id):
+        found(scan_id)
+        args = request.args
+        return jsonify(
+            store.evidence(scan_id, args.get("source", ""), args.get("account", ""), args.get("region", ""))
+        )
 
     @app.get("/api/scans/<scan_id>/<kind>.csv")
     def export(scan_id, kind):
-        if kind not in KINDS or not store.describe(scan_id):
+        if kind not in (*KINDS, "accounts") or not store.describe(scan_id):
             abort(404)
+        rows = store.account_rows(scan_id) if kind == "accounts" else store.rows(scan_id, kind)
         name = f"attachment; filename=aws-enum-{scan_id}-{kind}.csv"
-        return Response(
-            csv_lines(store.rows(scan_id, kind)), mimetype="text/csv", headers={"Content-Disposition": name}
-        )
+        return Response(csv_lines(rows), mimetype="text/csv", headers={"Content-Disposition": name})
 
     return app
 

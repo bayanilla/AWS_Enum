@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import boto3
 import botocore.session
@@ -149,19 +149,40 @@ def run(scan: Scan, options: Options, session=None, store: Store | None = None) 
     Uses `session` when given, which must already be guarded, and the profile in `options` otherwise.
     Each account is written to `store` as it finishes. Without one, results are kept in memory only.
     """
-    return _finish(scan, options, session, store, resuming=False)
+    return _finish(scan, options, session, store, None)
 
 
-def resume(scan: Scan, options: Options, session=None, store: Store | None = None) -> Scan:
-    """Carry on a scan that stopped early: scan the accounts that are not finished, and keep the rest."""
-    return _finish(scan, options, session, store, resuming=True)
+# Results of an account that a new run can improve, and so that a scan can be asked to read again.
+AGAIN = ("partial", "denied", "failed", "stopped", "waiting")
 
 
-def resumable(described: dict) -> bool:
-    """Whether a saved scan has accounts left that a new run could finish."""
-    return described["status"] in STOPPED and any(
-        a["status"] != "done" and a["result"] != "inactive" for a in described["accounts"]
-    )
+def resume(
+    scan: Scan, options: Options, session=None, store: Store | None = None, results: tuple[str, ...] = ()
+) -> Scan:
+    """Carry on a scan that stopped early: scan the accounts that are not finished, and keep the rest.
+
+    With `results`, scan exactly the accounts that have one of those results instead. That reads partly scanned
+    accounts again, for example after their role was given a missing permission.
+    """
+    wrong = sorted(set(results) - set(AGAIN))
+    if wrong:
+        raise ScanError(f"Accounts with the result {wrong[0]!r} cannot be scanned again.")
+    return _finish(scan, options, session, store, lambda a: _left(a, results))
+
+
+def _left(account: Account | dict, results: tuple[str, ...] = ()) -> bool:
+    """Whether a run that carries on a scan should scan this account."""
+    account = asdict(account) if isinstance(account, Account) else account
+    if account["result"] == "inactive":
+        return False  # suspended or closed, so nobody can scan it
+    if results:
+        return (account["result"] or "waiting") in results
+    return account["status"] != "done"
+
+
+def resumable(described: dict, results: tuple[str, ...] = ()) -> bool:
+    """Whether a saved scan has accounts left that a new run could finish, or accounts with these results."""
+    return described["status"] in STOPPED and any(_left(a, results) for a in described["accounts"])
 
 
 def resume_options(described: dict, external_id: str = "") -> Options:
@@ -178,14 +199,18 @@ def resume_options(described: dict, external_id: str = "") -> Options:
     )
 
 
-def _finish(scan: Scan, options: Options, session, store: Store | None, resuming: bool) -> Scan:
+def _finish(scan: Scan, options: Options, session, store: Store | None, left) -> Scan:
+    """Run or carry on a scan. `left` says which accounts of a saved scan to scan, and is None for a new one."""
     scan.store = store or scan.store or Store(memory=True)
+    if not scan.store.claim(scan.id):
+        # The other process owns what is saved about this scan, so nothing is written here.
+        scan.status = "failed"
+        scan.message = "This scan is already running in another AWS Enum window or terminal."
+        return scan
     scan.status, scan.message, scan.finished = "running", "", None
-    for signal in (scan.cancelled, scan.expired, scan.signed_out):
-        signal.clear()
     try:
         scan.store.update(scan)
-        _run(scan, options, session or open_session(options.profile), resuming)
+        _run(scan, options, session or open_session(options.profile), left)
         if scan.signed_out.is_set():
             finished = sum(a.status == "done" for a in scan.accounts)
             scan.status = "paused"
@@ -200,12 +225,16 @@ def _finish(scan: Scan, options: Options, session, store: Store | None, resuming
     except Exception as error:
         log.exception("Scan failed")
         scan.status, scan.message = "failed", f"Unexpected error: {classify(error)[1]}"
-    scan.finished = time.time()
-    scan.store.update(scan)
+    try:
+        scan.finished = time.time()
+        scan.store.update(scan)
+    finally:
+        scan.store.release(scan.id)
     return scan
 
 
-def _run(scan: Scan, options: Options, session, resuming: bool) -> None:
+def _run(scan: Scan, options: Options, session, left) -> None:
+    resuming = left is not None
     identity = identify(session)
     own = identity["Account"]
     partition = identity["Arn"].split(":")[1]
@@ -235,8 +264,8 @@ def _run(scan: Scan, options: Options, session, resuming: bool) -> None:
 
     place = Place(own, partition, home, known)
     scan.slots = threading.BoundedSemaphore(options.calls_at_once)
-    # Finished in an earlier run, or suspended or closed, are left as they are.
-    waiting = [a for a in scan.accounts if a.status != "done" and a.result != "inactive"]
+    # Accounts that finished in an earlier run, or that are suspended or closed, are left as they are.
+    waiting = [a for a in scan.accounts if (left or _left)(a)]
 
     def one(account: Account) -> None:
         if not (scan.cancelled.is_set() or scan.signed_out.is_set()):
@@ -244,8 +273,7 @@ def _run(scan: Scan, options: Options, session, resuming: bool) -> None:
 
     with ThreadPoolExecutor(options.accounts_at_once, thread_name_prefix="account") as pool:
         list(pool.map(one, waiting))
-    unfinished = [a for a in scan.accounts if a.status != "done" and a.result != "inactive"]
-    _add_unchecked(scan, unfinished, options)
+    _add_unchecked(scan, [a for a in scan.accounts if _left(a)], options)
     scan.store.save_shared(scan)
 
 
@@ -262,9 +290,11 @@ class Place:
 def _scan_one(scan: Scan, session, account: Account, place: Place, options: Options) -> None:
     """Scan one account into results of its own, then write them all at once.
 
-    An account that fails keeps nothing half read. One whose credentials ran out is left to be scanned again.
+    An account that fails keeps nothing half read. One whose scan is cut short by the sign-in running out is
+    left as it was, to be scanned again.
     """
     part = scan.part(account)
+    before = replace(account)
     account.status, account.result, account.message = "scanning", "", ""
     account.started, account.finished = time.time(), None
     account.tasks_done = account.tasks_total = 0
@@ -280,22 +310,31 @@ def _scan_one(scan: Scan, session, account: Account, place: Place, options: Opti
     if part.expired.is_set() or (error and expired(error)):
         if scan.signed_out.is_set() or not _signed_in(session):
             scan.signed_out.set()
-            account.status, account.started, account.finished = "pending", None, None
-            return
-        error = error or ScanError("AWS said that the credentials for this account had run out.")
-        part.expired.clear()
+        else:
+            error = error or ScanError("AWS said that the credentials for this account had run out.")
     if scan.signed_out.is_set():
-        account.status, account.started, account.finished = "pending", None, None
+        # Whatever was read came from credentials that were running out, so none of it is kept.
+        for name in ("status", "result", "message", "regions", "blocked", "started", "finished"):
+            setattr(account, name, getattr(before, name))
+        account.tasks_done = account.tasks_total = 0
         return
     if error:
         reason, message = classify(error)
-        account.status, account.message = "failed", message
+        account.status = "failed"
+        account.message = str(error) if isinstance(error, ScanError) else message
         account.result = "denied" if reason == "denied" else "failed"
         part = scan.part(account)
-        part.add_gap(Gap(account.id, "global", "Whole account", reason, message))
+        part.add_gap(Gap(account.id, "global", "Whole account", reason, account.message))
     elif scan.cancelled.is_set():
         account.status, account.result = "failed", "stopped"
         account.message = "Stopped before it finished."
+    elif part.unreachable * 2 > account.tasks_total:
+        # What was read is kept, but the account is not counted as scanned, so that carrying on reads it again.
+        account.status, account.result = "failed", "failed"
+        account.message = (
+            f"AWS gave no answer to {part.unreachable} of {account.tasks_total} requests in this account, which "
+            "points to the network and not to the account. Check the connection, then scan it again."
+        )
     else:
         account.status = "done"
         account.result = "partial" if any(unread(g) for g in part.gaps.values()) else "complete"
@@ -411,6 +450,8 @@ def _enabled_regions(session, partition: str, home: str) -> tuple[str, list[str]
             found = session.client("ec2", region_name=region, config=CLIENT_CONFIG).describe_regions()
             return region, sorted(r["RegionName"] for r in found["Regions"]), None
         except ClientError as error:
+            if expired(error):
+                raise  # asking every other region would get the same answer
             refusal = refusal or error
     return first, [], refusal
 
@@ -467,6 +508,9 @@ def _collect_now(task: tuple[Context, str, object]) -> None:
         missing_here = isinstance(error, EndpointConnectionError) and ctx.call_region not in (
             ctx.session.get_available_regions(function.service, ctx.partition) or [ctx.call_region]
         )
+        if classify(error)[0] == "unreachable" and not missing_here:
+            with ctx.scan.lock:
+                ctx.scan.unreachable += 1
         if label in SOURCES:
             status = "n/a" if missing_here else "unknown"
             ctx.scan.add(Check(ctx.account, ctx.region, label, status, classify(error)[1]))

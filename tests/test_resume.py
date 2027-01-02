@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+import botocore.client
 import pytest
 from botocore.exceptions import ClientError
 
@@ -97,9 +98,11 @@ def test_a_stopped_process_keeps_finished_accounts_and_resume_adds_the_rest(
     with pytest.raises(Killed):
         scanner.run(scan, options(), store=store)
     monkeypatch.undo()
+    assert Store(tmp_path).describe(scan.id)["status"] == "running"  # the scan's process still holds its lock
+    for lock in store._running.values():
+        lock.close()  # the system does this when a process ends, however it ends
 
     # Another process opens the store and finds the scan that nobody is running any more.
-    monkeypatch.setattr("aws_enum.store._alive", lambda pid: False)
     reopened = Store(tmp_path)
     found = reopened.describe(scan.id)
     assert found["status"] == "interrupted"
@@ -205,7 +208,7 @@ def test_one_account_with_expired_credentials_does_not_pause_the_scan(accounts, 
     assert scan.status == "done"  # the sign-in itself still works
     states = {a.id: (a.status, a.result) for a in scan.accounts}
     assert states[accounts["production"]] == ("failed", "failed")
-    assert states[accounts["development"]] == ("done", "partial")  # the simulator cannot answer everything
+    assert states[accounts["development"]] == ("done", "complete")
     assert store.describe(scan.id)["integrity"]["status"] == "incomplete"
 
 
@@ -278,7 +281,7 @@ def test_the_page_can_resume_a_scan(result, accounts, tmp_path):
     listed = client.get("/api/scans").json[0]
     assert listed["status"] == "done" and not listed["resumable"]
     assert client.post(f"/api/scans/{result['id']}/resume", json={}).status_code == 400
-    assert same_results(client.get(f"/api/scans/{result['id']}").json, result)
+    assert same_results(client.get(f"/api/scans/{result['id']}/export.json").json, result)
 
 
 def test_accounts_scanned_together_give_the_same_results_as_one_at_a_time(result, accounts):
@@ -294,36 +297,195 @@ def test_calls_at_once_are_limited_across_accounts(accounts, monkeypatch):
     limited = scanner.Options(
         organization=True, role=demo.ROLE, regions=["us-east-1"], accounts_at_once=3, calls_at_once=4
     )
-    lock, now, most = threading.Lock(), [0], [0]
-    real = scanner._collect_now
+    lock, now, most, under_way = threading.Lock(), [0], [0], []
+    real = botocore.client.BaseClient._make_api_call
 
-    def counted(task):
+    def counted(self, operation, arguments):
+        # Collectors and their helpers, which are the threads that the limit is for.
+        if not threading.current_thread().name.startswith("collect"):
+            return real(self, operation, arguments)
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
         try:
-            time.sleep(0.01)
-            return real(task)
+            time.sleep(0.002)
+            return real(self, operation, arguments)
         finally:
             with lock:
                 now[0] -= 1
 
-    monkeypatch.setattr(scanner, "_collect_now", counted)
-    under_way = []
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", counted)
     real_one = scanner._scan_one
-    monkeypatch.setattr(
-        scanner,
-        "_scan_one",
-        lambda scan, *rest: (
-            under_way.append(sum(a.status == "scanning" for a in scan.accounts)) or real_one(scan, *rest)
-        ),
-    )
-    assert scanner.run(scanner.new_scan(limited), limited).status == "done"
-    assert most[0] == 4
+
+    def one(scan, *rest):
+        under_way.append(sum(a.status == "scanning" for a in scan.accounts))
+        return real_one(scan, *rest)
+
+    monkeypatch.setattr(scanner, "_scan_one", one)
+    scan = scanner.run(scanner.new_scan(limited), limited)
+    assert scan.status == "done"
+    assert most[0] == 4  # the S3 helpers are within the limit too, and the limit is used in full
     assert max(under_way) >= 1  # more than one account was under way at the same time
+    assert {a.result for a in scan.accounts} == {"complete"}
+
+
+def test_helpers_give_up_the_collectors_place_while_they_work(accounts):
+    scan = Scan("20270101-000000-abcdef", {})
+    scan.slots = threading.BoundedSemaphore(1)  # one place in all, which the collector itself holds
+    part = scan.part(Account(accounts["management"]))
+    ctx = scanner.Context(part, None, accounts["management"], "us-east-1", "aws", "us-east-1", set())
+    with scan.slots:
+        assert ctx.together(lambda n: n * 2, range(20)) == [n * 2 for n in range(20)]  # it does not lock up
+        assert not scan.slots.acquire(blocking=False)  # and the collector has its place back
 
 
 def test_at_once_settings_are_checked():
     for wrong in ({"accounts_at_once": 0}, {"accounts_at_once": 26}, {"calls_at_once": 3}):
         with pytest.raises(scanner.ScanError):
             scanner.new_scan(scanner.Options(**wrong))
+
+
+def test_command_line_lists_resumes_and_deletes(result, accounts, tmp_path, monkeypatch, capsys):
+    from aws_enum import __main__ as cli
+
+    monkeypatch.setattr(cli, "Store", lambda: Store(tmp_path))
+    store = Store(tmp_path)
+    store.save(result)
+    scan = store.open_scan(result["id"])
+    scan.status = "interrupted"
+    scan.accounts[1].status, scan.accounts[1].result = "pending", ""
+    store.update(scan)
+    assert cli.main(["list"]) == 0
+    assert "(can be resumed)" in capsys.readouterr().out
+    out = tmp_path / "out.json"
+    assert cli.main(["resume", "--out", str(out)]) == 0
+    assert "3 of 3 accounts fully scanned (100.0%). The scan is complete." in capsys.readouterr().err
+    assert same_results(json.loads(out.read_text()), result)
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert cli.main(["resume"]) == 2  # nothing is left to carry on
+    other = Store(tmp_path)  # another copy of AWS Enum takes the scan up again
+    scan = other.open_scan(result["id"])
+    scan.status = "running"
+    assert other.claim(scan.id)
+    other.update(scan)
+    capsys.readouterr()
+    assert cli.main(["delete", result["id"]]) == 2
+    assert "still running" in capsys.readouterr().err
+    scan.status = "done"
+    other.update(scan)
+    other.release(scan.id)
+    assert cli.main(["delete", result["id"]]) == 0
+    assert Store(tmp_path).ids() == []
+
+
+def test_one_scan_cannot_be_run_by_two_processes(result, tmp_path):
+    ours, theirs = Store(tmp_path), Store(tmp_path)  # two copies of AWS Enum with the same folder
+    ours.save(result)
+    scan = ours.open_scan(result["id"])
+    scan.accounts[1].status, scan.accounts[1].result = "pending", ""
+    scan.status = "running"
+    assert ours.claim(scan.id)
+    ours.update(scan)
+    assert (
+        theirs.ids() and theirs.describe(scan.id)["status"] == "running"
+    )  # it is alive, so it is left alone
+    second = scanner.resume(
+        theirs.open_scan(scan.id), scanner.resume_options(theirs.describe(scan.id)), store=theirs
+    )
+    assert second.status == "failed" and "already running" in second.message
+    assert theirs.describe(scan.id)["status"] == "running"  # and nothing was written over it
+    ours.release(scan.id)
+    assert theirs.ids() and theirs.describe(scan.id)["status"] == "interrupted"
+    assert not list(tmp_path.glob("*.lock"))
+
+
+def test_partly_scanned_accounts_can_be_scanned_again(result, accounts, tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.save(result)
+    scan = store.open_scan(result["id"])
+    scan.accounts[2].result = "partial"  # as if its role had lacked a permission
+    store.update(scan)
+    described = store.describe(result["id"])
+    assert not scanner.resumable(described) and scanner.resumable(described, ("partial",))
+    scanned = []
+    real = scanner._scan_account
+    monkeypatch.setattr(
+        scanner,
+        "_scan_account",
+        lambda part, session, account, *rest: (
+            scanned.append(account.id) or real(part, session, account, *rest)
+        ),
+    )
+    again = scanner.resume(
+        store.open_scan(result["id"]), scanner.resume_options(described), store=store, results=("partial",)
+    )
+    assert again.status == "done" and scanned == [accounts["development"]]
+    assert store.describe(result["id"])["integrity"]["status"] == "complete"
+    assert same_results(store.load(result["id"]), result)
+    with pytest.raises(scanner.ScanError):
+        scanner.resume(
+            store.open_scan(result["id"]),
+            scanner.resume_options(described),
+            store=store,
+            results=("complete",),
+        )
+
+
+def test_an_account_that_aws_did_not_answer_for_is_kept_but_scanned_again(accounts, tmp_path, monkeypatch):
+    from botocore.exceptions import ConnectTimeoutError
+
+    real = botocore.client.BaseClient._make_api_call
+    down = {"now": False}
+
+    def call(self, operation, arguments):
+        # The network drops while the production account is being read.
+        if down["now"] and threading.current_thread().name.startswith("collect"):
+            raise ConnectTimeoutError(endpoint_url="https://ec2.us-east-1.amazonaws.com")
+        return real(self, operation, arguments)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", call)
+    real_account = scanner._scan_account
+
+    def scan_account(part, session, account, *rest):
+        down["now"] = account.id == accounts["production"]
+        return real_account(part, session, account, *rest)
+
+    monkeypatch.setattr(scanner, "_scan_account", scan_account)
+    store = Store(tmp_path)
+    scan = scanner.run(scanner.new_scan(options()), options(), store=store)
+    states = {a.id: (a.status, a.result) for a in scan.accounts}
+    assert states[accounts["production"]] == ("failed", "failed")  # not "done", so carrying on reads it again
+    assert states[accounts["management"]] == states[accounts["development"]] == ("done", "complete")
+    assert "no answer" in scan.accounts[1].message
+    described = store.describe(scan.id)
+    assert described["integrity"]["status"] == "incomplete" and scanner.resumable(described)
+    assert any(g["reason"] == "unreachable" for g in store.load(scan.id)["gaps"])  # what was read is kept
+
+
+def test_the_page_tells_a_scan_it_runs_from_one_that_another_process_runs(result, tmp_path):
+    store = Store(tmp_path)
+    store.save(result)
+    other = Store(tmp_path)
+    scan = other.open_scan(result["id"])
+    scan.status = "running"
+    assert other.claim(scan.id)
+    other.update(scan)
+    client = server.create_app(store, key="k").test_client()
+    client.get("/?key=k")
+    listed = client.get("/api/scans").json[0]
+    assert listed["status"] == "running" and listed["live"] is False
+    assert client.get(f"/api/scans/{scan.id}").json["live"] is False
+    assert client.get(f"/api/scans/{scan.id}/progress").status_code == 404
+    refused = client.post(f"/api/scans/{scan.id}/resume", json={})
+    assert refused.status_code == 400 and "still running" in refused.json["error"]
+    other.release(scan.id)
+
+
+def test_accounts_export_says_how_far_each_account_got(result, accounts, tmp_path):
+    store = Store(tmp_path)
+    store.save(result)
+    client = server.create_app(store, key="k").test_client()
+    client.get("/?key=k")
+    lines = client.get(f"/api/scans/{result['id']}/accounts.csv").text.splitlines()
+    assert lines[0] == "account,name,result,regions_scanned,regions_closed_by_policy,note"
+    assert len(lines) == 4 and all(",complete,2,0," in line for line in lines[1:])

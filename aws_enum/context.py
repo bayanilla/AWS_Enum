@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime
 
 from botocore import exceptions as aws_errors
@@ -130,6 +132,27 @@ class Context:
                 if len(made) > CLIENTS_KEPT:
                     made.popitem(last=False)
             return made[service, region]
+
+    def together(self, function, items, workers: int = 8) -> list:
+        """Run `function` on each item, a few at a time, and return the results in order.
+
+        The helpers count toward the scan's limit on calls at once. The collector that asks gives up its own
+        place while it waits for them, so that collectors waiting on helpers can never use up every place.
+        """
+        slots = self.scan.slots
+
+        def limited(item):
+            with slots or nullcontext():
+                return function(item)
+
+        if slots:
+            slots.release()
+        try:
+            with ThreadPoolExecutor(workers, thread_name_prefix="collect") as pool:
+                return list(pool.map(limited, items))
+        finally:
+            if slots:
+                slots.acquire()
 
     def pages(self, client, operation: str, key: str, **kwargs):
         """Yield every item under `key` from a list call, following pagination."""
