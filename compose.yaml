@@ -1,0 +1,20 @@
+# The local model for the assistant: docker compose up -d
+# It listens on this computer only. AWS Enum finds it at http://localhost:11434 with no setting.
+# With an NVIDIA GPU: MODEL_TARGET=gpu docker compose up -d --build, after installing the NVIDIA
+# Container Toolkit (Linux) or the NVIDIA driver with WSL 2 (Windows), and uncomment the deploy lines.
+services:
+  model:
+    build:
+      context: container
+      target: ${MODEL_TARGET:-cpu}
+      args:
+        MODEL: qwen3.5:4b
+    image: aws-enum-model:qwen3.5-4b-${MODEL_TARGET:-cpu}
+    ports:
+      - "127.0.0.1:11434:11434"
+    restart: unless-stopped
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - capabilities: [gpu]

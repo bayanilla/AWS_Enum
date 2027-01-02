@@ -278,3 +278,12 @@ def test_asset_rows_carry_their_worst_finding(client, result):
     assert bastion["flags"]["worst"] == own[0]["severity"]  # findings come worst first
     quiet = get(client, result, "assets", text="billing-worker")["rows"]
     assert all("flags" not in r for r in quiet if r["name"] == "billing-worker")
+
+
+def test_assets_that_words_name(store, result):
+    role = next(a for a in result["assets"] if a["type"] == "role")
+    bucket = next(a for a in result["assets"] if a["type"] == "bucket")
+    words = [role["arn"].upper(), bucket["name"], "no-such-asset", ""]
+    assert {a["key"] for a in store.named(result["id"], words)} == {role["key"], bucket["key"]}
+    assert store.named(result["id"], []) == []
+    assert store.named("20200101-000000-abcdef", words) == []

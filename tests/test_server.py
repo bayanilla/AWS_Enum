@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from aws_enum import server
+from aws_enum import docs, server
 from aws_enum.__main__ import main
 from aws_enum.branding import BrandingFile
 from aws_enum.store import Store, to_csv
@@ -96,9 +96,12 @@ def taken():
 
 
 @pytest.fixture
-def served(monkeypatch):
+def served(monkeypatch, tmp_path):
     """The ports that the command line would have served on."""
     ports = []
+    # Starting the page unpacks the assistant's documentation. Keep that out of the home folder.
+    unpacked = tmp_path / "aws-docs.sqlite"
+    monkeypatch.setenv("AWS_ENUM_DOCS", str(unpacked))
 
     class Server:
         def serve_forever(self):
@@ -109,7 +112,8 @@ def served(monkeypatch):
         return Server()
 
     monkeypatch.setattr("werkzeug.serving.make_server", make_server)
-    return ports
+    yield ports
+    unpacked.unlink(missing_ok=True)  # about 100 MB
 
 
 def test_the_next_free_port_is_used_when_the_default_is_taken(taken, served, monkeypatch, capsys):
@@ -119,6 +123,16 @@ def test_the_next_free_port_is_used_when_the_default_is_taken(taken, served, mon
     assert taken < served[0] < taken + 20
     assert f"http://127.0.0.1:{served[0]}/" in output.out
     assert "may still be running" in output.err
+
+
+def test_starting_the_page_unpacks_the_documentation_that_comes_with_it(served, monkeypatch, capsys):
+    monkeypatch.setattr("aws_enum.__main__._in_use", lambda port: False)
+    assert main(["ui", "--no-browser"]) == 0
+    assert "Unpacked the AWS documentation" in capsys.readouterr().out
+    info = docs.Index().info()
+    assert info["pack"] == "core" and int(info["pages"]) > 5000 and "CC BY-SA 4.0" in info["license"]
+    assert main(["ui", "--no-browser"]) == 0
+    assert "Unpacked" not in capsys.readouterr().out  # only the first time, and after an update
 
 
 def test_no_free_port_is_an_error(served, monkeypatch, capsys):
