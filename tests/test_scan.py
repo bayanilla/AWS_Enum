@@ -59,6 +59,7 @@ def test_tags_reach_assets_whose_list_call_omits_them(result):
 
 def test_exposure(result):
     assert found(result, "Instance is open to the internet") == {"bastion-01", "test-desktop", "web-01"}
+    assert found(result, "Instance is kept off the internet by its network path only") == {"report-runner"}
     assert found(result, "S3 bucket is public") == {"example-prod-website", "example-prod-invoices"}
     assert found(result, "Function policy is open to everyone") == {"webhook"}
     assert found(result, "Unused security group is open to the internet") == {"old-database"}

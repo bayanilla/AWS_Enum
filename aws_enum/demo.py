@@ -86,6 +86,11 @@ def _network(session, region: str, name: str) -> tuple[str, str]:
     vpc = ec2.create_vpc(CidrBlock="10.20.0.0/16")["Vpc"]["VpcId"]
     subnet = ec2.create_subnet(VpcId=vpc, CidrBlock="10.20.1.0/24")["Subnet"]["SubnetId"]
     ec2.create_tags(Resources=[vpc, subnet], Tags=[{"Key": "Name", "Value": name}])
+    gateway = ec2.create_internet_gateway()["InternetGateway"]["InternetGatewayId"]
+    ec2.attach_internet_gateway(InternetGatewayId=gateway, VpcId=vpc)
+    table = ec2.create_route_table(VpcId=vpc)["RouteTable"]["RouteTableId"]
+    ec2.create_route(RouteTableId=table, DestinationCidrBlock="0.0.0.0/0", GatewayId=gateway)
+    ec2.associate_route_table(RouteTableId=table, SubnetId=subnet)
     return vpc, subnet
 
 
@@ -131,6 +136,8 @@ def _production(session) -> None:
     _host(session, region, subnet, web, "web-01", True, "required")
     _host(session, region, subnet, inside, "billing-worker", False, "required")
     ec2 = session.client("ec2")
+    unrouted = ec2.create_subnet(VpcId=vpc, CidrBlock="10.20.2.0/24")["Subnet"]["SubnetId"]
+    _host(session, region, unrouted, admin, "report-runner", True, "required")
     volume = ec2.create_volume(AvailabilityZone="us-east-1a", Size=40)["VolumeId"]
     snapshot = ec2.create_snapshot(VolumeId=volume, Description="billing backup")["SnapshotId"]
     ec2.modify_snapshot_attribute(
