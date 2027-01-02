@@ -291,6 +291,8 @@
       <dd>A policy above your account denies it. New AWS accounts do not include every service. GuardDuty and Security Hub, for example, need <a href="https://docs.aws.amazon.com/accounts/latest/reference/activate-advanced-features.html" target="_blank" rel="noopener noreferrer">advanced AWS features</a>. Read that page first: turning them on cannot be undone and removes any spend limit.</dd>
       <dt>Internet-facing shows as unknown</dt>
       <dd>A security group, listener or policy could not be read, so the scan cannot say whether the system is reachable. <b>Gaps</b> shows what was refused.</dd>
+      <dt>A system is kept off the internet by its network path only</dt>
+      <dd>Its security group lets everyone in, but a route or network ACL stops them. It is not exposed now. Limit the security group as well, so that one later change does not expose it.</dd>
       <dt>A log source shows as partly on</dt>
       <dd>It is on, but something is missing, such as some events or some networks, or AWS reports that the logs do not arrive. Select the cell under <b>Visibility</b> to see why.</dd>
       <dt>A lot shows as unknown</dt>

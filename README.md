@@ -102,7 +102,7 @@ Read-only is enforced in the tool as well. `aws_enum/permissions.py` lists every
 | Area | Covered |
 | --- | --- |
 | Compute | EC2, Auto Scaling, Lambda, ECS, EKS, ECR, machine images |
-| Network | VPCs, subnets, security groups, network interfaces, Elastic IPs, load balancers, CloudFront, Route 53, API Gateway |
+| Network | VPCs, subnets, route tables and network ACLs (used to work out exposure, not listed as assets), security groups, network interfaces, Elastic IPs, load balancers, CloudFront, Route 53, API Gateway |
 | Data | S3, EBS volumes and snapshots, RDS and Aurora, Redshift, DynamoDB, ElastiCache, OpenSearch, EFS |
 | Identity and keys | IAM users, roles and policies, root user, KMS, Secrets Manager (names only), ACM |
 | Messaging and operations | SQS, SNS, CloudFormation, CloudWatch log groups |
@@ -117,7 +117,8 @@ Search under **Assets** covers every field, so you can paste an IP address, ARN 
 - **Internet-facing has three answers:** yes, no and *Unknown*. *Unknown* means that a security group, listener or policy could not be read, so check those by hand.
 - **"Partly on" means that something is missing.** A log source that is on but fails to deliver its logs shows as *Partly on*, with the error from AWS.
 - **Inbound rules** are listed on each security group, and on everything that uses it. Select an asset to see them.
-- **Network exposure is worked out, not tested.** It compares public addresses with security group rules. It does not check network ACLs or routes, and it does not connect to anything.
+- **Network exposure is worked out, not tested.** It compares public addresses with security group rules, network ACLs and routes to an internet gateway. It does not check firewalls on the way or [VPC Block Public Access](https://docs.aws.amazon.com/vpc/latest/userguide/security-vpc-bpa.html), and it does not connect to anything. If a route table or network ACL could not be read, the finding stays and says so.
+- **"Kept off the internet by its network path only"** means that the security group lets everyone in, and only a route or network ACL stops them. It is not exposed now, but one change could expose it.
 - **Untagged resources in services not listed above** are found only in regions where AWS Resource Explorer already has an index and a default view. The scan never turns Resource Explorer on, because that would create resources in your account. **Gaps** names the regions where it is missing.
 - **"Administrator" means that a policy grants full access.** The scan looks for policies that allow every action on every resource. It does not work out what someone can really do: explicit denies, permissions boundaries and organization policies can take some of that access away, and narrower permissions can sometimes be used to gain full access. Use the [IAM policy simulator](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html) when you need to be sure about one person or role.
 - **A "very wide range"** is not the whole internet, but is too large to belong to one office or partner. The largest ones, wider than an IPv4 /8, are rated as high as an open port and count as internet-facing.

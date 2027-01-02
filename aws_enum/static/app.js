@@ -246,7 +246,7 @@ function exposure() {
   const unsure = scan.assets.filter((a) => matches(a, "") && exposed(a) === "unknown").length;
   return [unsure > 0 && h("p", { class: "advice" }, `The scan could not tell whether ${count(unsure, "asset")} can be reached from outside, because something was not readable. `,
       h("button", { class: "link", onclick: () => show("Assets", { public: "unknown" }) }, "Show them")),
-    h("p", { class: "muted" }, `${count(list.length, "finding")}. Network reach is worked out from public addresses and security groups. Network ACLs and routes are not checked.`),
+    h("p", { class: "muted" }, `${count(list.length, "finding")}. Network reach is worked out from public addresses, security groups, network ACLs and routes. Firewalls and VPC Block Public Access are not checked.`),
     list.some((f) => f.category === "identity") && h("p", { class: "muted" }, ADMIN_LIMIT),
     ...(list.length ? findingList(list) : [h("p", { class: "muted" }, "Nothing matches. Check Gaps before you treat this as a clean result.")])];
 }
