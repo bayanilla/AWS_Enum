@@ -74,9 +74,9 @@ function exposureView(data) {
       : nothing("Nothing faces the internet in what this scan could see."), "s5 wide"),
     panel("Findings by area", data.findings.length ? [
       stackedBars(Object.entries(AREAS).map(([area, name]) => ({
-        name, parts: severityParts(data.findings.filter((f) => f.category === area)), go: () => show(area === "visibility" ? "Visibility" : "Exposure"),
+        name, parts: severityParts(data.findings.filter((f) => f.category === area)), go: () => (area === "visibility" ? show("Visibility") : show("Exposure", { area })),
       }))), key(parts)] : nothing("No findings in what this scan could see.")),
-    panel("Logs and detection", data.needed.length ? [coverageBars(data), key(statusParts(data.needed))] : nothing("This scan has no log checks.")),
+    panel("Logs and detection", data.needed.length ? [coverageBars(data), notCounted(coverage(data.needed)), key(statusParts(data.needed))] : nothing("This scan has no log checks.")),
     panel("Assets by category", pieWithKey(categoryParts(data.assets), { size: 170, hole: 0 })),
   ];
 }
@@ -100,7 +100,7 @@ function inventoryView(data) {
 function responseView(data) {
   return [
     panel("Logs and detection by region", coverageGrid(data), "s8 wide", data.accounts > 1 ? "worst result across accounts" : ""),
-    panel("Overall coverage", [coveragePie(data, 190), h("p", { class: "hint" }, "Each log source counts once for each account and region.")], "s4 wide"),
+    panel("Overall coverage", [...[coveragePie(data, 190)].flat(), h("p", { class: "hint" }, "Each log source counts once for each account and region.")], "s4 wide"),
     panel("Look at these first", firstFindings(data, ["critical", "high"], 6)),
     panel("Findings by severity", severityColumns(data)),
     panel("Assets by category", pieWithKey(categoryParts(data.assets), { middle: data.assets.length, under: "assets" })),
@@ -124,6 +124,16 @@ function percent(n, of) {
 
 const categoryParts = (rows) => CATEGORIES.map((name, i) => ({ name, paint: `category-${i + 1}`, n: rows.filter((a) => category(a) === name).length, go: () => show("Assets", { category: name }) }));
 const severityParts = (rows) => SEVERITIES.map((level) => ({ name: title(level), paint: level, n: rows.filter((f) => f.severity === level).length }));
+// Coverage is the share of the checks that gave an answer. A blocked service cannot be turned on, and an
+// unknown one may already be on, so counting either as "not on" would mislead.
+function coverage(rows) {
+  const have = (...statuses) => rows.filter((c) => statuses.includes(c.status)).length;
+  return { on: have("on"), of: have("on", "partial", "off"), blocked: have("blocked"), unknown: have("unknown") };
+}
+function notCounted({ blocked, unknown }) {
+  const left = [blocked && `${blocked.toLocaleString()} blocked`, unknown && `${unknown.toLocaleString()} unknown`].filter(Boolean);
+  return left.length > 0 && h("p", { class: "hint" }, `Not counted: ${left.join(" and ")}.`);
+}
 // "Unknown" and "blocked" are left out where no check has them.
 const statusParts = (rows) => STATUS_ORDER.map((status) => ({ name: MARKS[status][1], paint: status, status, n: rows.filter((c) => c.status === status).length }))
   .filter((p) => p.n || !["unknown", "blocked"].includes(p.status));
@@ -133,22 +143,23 @@ const placeTitle = (data) => `Assets by ${placeKey(data)}`;
 const placeName = (data, place) => (data.accounts > 1 && names[place]) || place;
 
 function tiles(data) {
-  const urgent = data.findings.filter((f) => f.severity === "critical" || f.severity === "high");
+  const urgent = data.findings.filter((f) => URGENT.includes(f.severity));
   const unsure = data.assets.filter((a) => a.public === null).length;
   const tile = (value, label, go) => h("button", { class: "tile", onclick: go }, h("b", {}, value.toLocaleString()), h("span", {}, label));
   return h("div", { class: "tiles" },
     tile(data.accounts, data.accounts === 1 ? "account" : "accounts", () => show("Gaps")),
     tile(data.assets.length, "assets", () => show("Assets")),
     tile(data.assets.filter((a) => a.public).length, `internet-facing assets${unsure ? `, ${unsure.toLocaleString()} unknown` : ""}`, () => show("Assets", { public: "yes" })),
-    tile(urgent.length, "critical and high findings", () => show("Exposure")),
+    tile(urgent.length, "critical and high findings", () => show("Exposure", { severity: "urgent", area: "all" })),
     tile(data.gaps.length, "gaps in what we could see", () => show("Gaps")));
 }
 
+const openFinding = ({ category: area, severity: level, title: text }) => (area === "visibility" ? show("Visibility", { text }) : show("Exposure", { text, severity: level }));
 function firstFindings(data, levels, limit = 8) {
   const grouped = group(data.findings.filter((f) => levels.includes(f.severity))).slice(0, limit);
   if (!grouped.length) return nothing(`No ${levels.slice(0, -1).join(", ")} or ${levels.at(-1)} findings in what this scan could see.`);
   return h("ul", { class: "list" }, grouped.map(([first, rows]) => h("li", {}, severity(first.severity),
-    h("button", { class: "link", onclick: () => show(first.category === "visibility" ? "Visibility" : "Exposure", { text: first.title }) }, first.title),
+    h("button", { class: "link", onclick: () => openFinding(first) }, first.title),
     h("span", { class: "muted" }, rows.length.toLocaleString()))));
 }
 
@@ -157,8 +168,11 @@ const severityPie = (data) => (data.findings.length
   : nothing("No findings in what this scan could see."));
 const severityColumns = (data) => (data.findings.length ? columns(severityParts(data.findings)) : nothing("No findings in what this scan could see."));
 function coveragePie(data, size) {
+  if (!data.needed.length) return nothing("This scan has no log checks.");
   const parts = statusParts(data.needed).map((p) => ({ ...p, go: () => show("Visibility") }));
-  return data.needed.length ? pieWithKey(parts, { size, middle: percent(parts[0].n, data.needed.length), under: "on" }) : nothing("This scan has no log checks.");
+  const found = coverage(data.needed);
+  const label = found.of ? { middle: `${found.on.toLocaleString()} of ${found.of.toLocaleString()}`, under: "on" } : { middle: "None", under: "available" };
+  return [pieWithKey(parts, { size, ...label, shares: false }), notCounted(found)];
 }
 
 function typeBars(data, limit) {
@@ -180,8 +194,9 @@ function placeColumns(data) {
 function coverageBars(data) {
   return stackedBars(SOURCES.map((source) => {
     const parts = statusParts(data.needed.filter((c) => c.source === source));
-    const on = parts[0].n;
-    return { name: source, parts, full: true, value: total(parts) ? percent(on, total(parts)) : MARKS["n/a"][1], go: () => show("Visibility") };
+    const { on, of, blocked, unknown } = coverage(data.needed.filter((c) => c.source === source));
+    const value = of ? `${on.toLocaleString()} of ${of.toLocaleString()}` : MARKS[unknown ? "unknown" : blocked ? "blocked" : "n/a"][1];
+    return { name: source, parts, full: true, value, go: () => show("Visibility") };
   }));
 }
 
@@ -240,7 +255,7 @@ function pie(parts, { size = 180, hole = 0.62, middle, under } = {}) {
       svg("title", {}, `${p.name}: ${p.n.toLocaleString()} (${percent(p.n, all)})`));
   });
   const label = middle === undefined ? [] : [
-    svg("text", { class: "middle", x: radius, y: radius + 4, "font-size": size / 5.6 }, middle.toLocaleString()),
+    svg("text", { class: "middle", x: radius, y: radius + 4, "font-size": Math.min(size / 5.6, (inner * 3) / String(middle).length) }, middle.toLocaleString()),
     svg("text", { class: "under", x: radius, y: radius + 24 }, under)];
   return svg("svg", { class: "pie", width: size, height: size, viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": parts.map((p) => `${p.name} ${p.n}`).join(", ") }, ...slices, ...label);
 }
@@ -249,7 +264,7 @@ function pieWithKey(parts, options) {
   const all = total(parts);
   if (!all) return nothing("This scan found no assets.");
   return h("div", { class: "pie-row" }, pie(parts, options), h("ul", { class: "pie-key" }, parts.map((p) => h("li", {},
-    swatch(p), nameOf(p.n ? p : { name: p.name }), h("b", {}, p.n.toLocaleString()), h("span", { class: "muted" }, percent(p.n, all))))));
+    swatch(p), nameOf(p.n ? p : { name: p.name }), h("b", {}, p.n.toLocaleString()), options.shares !== false && h("span", { class: "muted" }, percent(p.n, all))))));
 }
 
 const key = (parts, numbers = false) => h("div", { class: "key" }, parts.map((p) => h("span", {}, swatch(p), p.name, numbers && h("b", {}, p.n.toLocaleString()))));
