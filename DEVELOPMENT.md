@@ -10,6 +10,12 @@ ruff check . && ruff format --check .
 
 To add a service, write a collector in `aws_enum/collect_regional.py` or `collect_global.py`, and add its API calls to `aws_enum/permissions.py`.
 
+## The assistant
+
+`aws_enum/assistant.py` chooses the scan records for a question, and `aws_enum/docs.py` builds and searches the AWS documentation index. Like the page, the assistant asks the store small questions (`Store.summary`, `Store.asset`, `Store.named`) and must never need a whole scan. The model gets no tools. Anything that goes to a cloud model passes through `Redactor` first.
+
+The index in `docs-index/` is a data file under CC BY-SA 4.0. [Its README](docs-index/README.md) says how to build it again. `container/Dockerfile` and `compose.yaml` hold the local model.
+
 ## Large organizations
 
 `benchmarks/` scans a simulated organization of any size, in which every account's right findings are known beforehand. Run these after a change to the scanner or the store:

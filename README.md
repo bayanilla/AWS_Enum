@@ -106,6 +106,22 @@ Read-only is enforced in the tool as well. `aws_enum/permissions.py` lists every
 | Logs and detection | CloudTrail, GuardDuty, Config, Security Hub, Access Analyzer, VPC flow logs, Systems Manager |
 | Everything else | Any resource that has, or once had, a tag, and untagged resources where AWS Resource Explorer is set up |
 
+## Ask the assistant
+
+The **Ask** tab answers questions about a scan in plain language, and **Explain with the assistant** on a finding says why it matters and what to do. Each answer is written from the scan records your question is about and from a copy of AWS documentation that comes with AWS Enum, and it cites both.
+
+[![Ask tab with an explanation of a public S3 bucket: why it matters, what to do, and the scan records and AWS documentation pages the answer cites](screenshots/assistant.png)](screenshots/assistant.png)
+
+The model runs on your computer. Start it once, in the AWS Enum folder, with Docker:
+
+```sh
+docker compose up -d
+```
+
+The first run downloads about 3.5 GB. After that, neither the model nor the documentation needs the internet, and no question or scan record leaves your computer. On a Mac, [Ollama](https://ollama.com/download) without Docker answers faster. The assistant cannot call AWS or change anything.
+
+If your organization allows it, you can connect Amazon Bedrock in your own account, the Anthropic API or the OpenAI API instead. This is off until you turn it on. Names and IDs are then replaced with placeholders before anything is sent, and `AWS_ENUM_CLOUD_AI=off` removes the choice. [The assistant](docs/ASSISTANT.md) explains every setup, what an answer is based on and what is sent.
+
 ## Themes and branding
 
 The gear at the top right has the same seven themes as Cyber Terrain Scout. Graphite is the default, and your browser remembers your choice.
@@ -123,8 +139,11 @@ To add your logo and a name before "AWS Enum", such as your company, open the ge
 | Scan hundreds of accounts, resume a scan, or deploy the role everywhere | [Large organizations](docs/LARGE_ORGANIZATIONS.md) |
 | Scan from the command line | [Scan without the page](docs/GETTING_STARTED.md#scan-without-the-page) |
 | Decide what I can conclude from a result | [Reading results](docs/READING_RESULTS.md) |
+| Ask questions about a scan, offline or with a cloud model | [The assistant](docs/ASSISTANT.md) |
 | Contribute or maintain the project | [Development](DEVELOPMENT.md) |
 
 ## License
 
 AWS Enum is available under the [PolyForm Noncommercial License 1.0.0](LICENSE), the same license as Cyber Terrain Scout. If you are evaluating it for a business or planning any commercial use, confirm permission with the project owner first. This summary does not change the license.
+
+The file in [docs-index](docs-index/README.md) is not part of that. It holds AWS documentation, © Amazon Web Services, Inc. or its affiliates, and is available under CC BY-SA 4.0. The model in the container, Qwen 3.5, and Ollama have their own licenses, Apache 2.0 and MIT.

@@ -24,10 +24,12 @@
   <hr>
   <button id="credentials-open">Credentials<span class="hint who" id="menu-who"></span></button>
   <button id="branding-open">Branding</button>
+  <button id="assistant-open">Assistant</button>
   <button id="help-open">Help</button>
   <button id="about-open">About AWS Enum</button>
 </div>
 
+<div id="cloud-banner" class="banner cloud" role="status" hidden></div>
 <div id="banner" class="banner" hidden></div>
 <div id="scan-state" class="banner state" hidden></div>
 <section id="progress" class="progress" hidden>
@@ -231,7 +233,7 @@
       <li><b>Assets</b> lists everything found. Search by name, address, tag or ID, and click a name for its details. A security group, and anything that uses one, also shows its inbound rules.</li>
       <li><b>Gaps</b> lists what the scan could not read, and says how complete the scan is. Check it before you rely on a clean result. A scan that did not fully cover every account is marked <b>Incomplete</b> above the tabs. To scan some accounts again, such as the ones that denied access, choose their result above the list of accounts and click <b>Scan these accounts again</b>.</li>
     </ol>
-    <p>To open an earlier scan, use the <b>Scan</b> list at the top left.</p>
+    <p>To open an earlier scan, use the <b>Scan</b> list at the top left. To ask about what you see, use the <b>Ask</b> tab. Section 6 explains it.</p>
   </details>
 
   <details id="help-readonly" name="help">
@@ -278,6 +280,23 @@
     <p>The name and logo are saved on this computer and are still there the next time you start AWS Enum. To go back, click <b>Reset to AWS Enum</b>.</p>
   </details>
 
+  <details id="help-assistant" name="help">
+    <summary>6. Ask the assistant</summary>
+    <p>The assistant answers questions about a scan. It reads the scan records that your question is about and the matching pages of AWS documentation, and it marks each statement with its source, such as <b>S1</b> for a scan record or <b>D2</b> for a documentation page. Click a mark to see the source. It cannot call AWS or change anything.</p>
+    <ol>
+      <li>Start the model. In a terminal, go to the AWS Enum folder and run this once. The first time, it downloads about 3.5 GB.
+        <div class="command"><code>docker compose up -d</code><button type="button">Copy</button></div>
+        On a Mac, <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Ollama</a> without Docker answers faster, because Docker on a Mac cannot use the graphics chip. <code>docs/ASSISTANT.md</code> in the AWS Enum folder shows how.</li>
+      <li>Open a scan and click the <b>Ask</b> tab. Type a question, such as “Which roles can another account use?”, and click <b>Ask</b>.</li>
+      <li>Or open a finding under <b>Exposure</b> and click <b>Explain with the assistant</b>.</li>
+    </ol>
+    <p>A small model on a laptop takes up to a minute to answer. When no model is running, the assistant shows the documentation pages it found and writes no answer.</p>
+    <p>The AWS documentation comes with AWS Enum and is searched on this computer. The gear menu's <b>Assistant</b> box shows its date.</p>
+    <h3>Use a cloud model instead</h3>
+    <p>The model on this computer is the default, and with it nothing leaves the computer. If your organization allows it, the gear menu's <b>Assistant</b> box can connect Amazon Bedrock in your own AWS account, the Anthropic API or the OpenAI API. Each question and the scan records it is about then go to that provider. Account IDs, ARNs, addresses and resource names are replaced with placeholders first, unless you turn that off. A bar at the top of the page says so for as long as a cloud model is connected.</p>
+    <p>To remove the choice on a computer, set <code>AWS_ENUM_CLOUD_AI=off</code> before you start AWS Enum.</p>
+  </details>
+
   <details id="help-trouble" name="help">
     <summary>If something goes wrong</summary>
     <dl>
@@ -311,14 +330,60 @@
   <p class="muted">Version <span id="version"></span></p>
   <p>Shows an analyst what is in an AWS account or organization, what the internet can reach, and which logs an incident responder would have.</p>
   <p>It only reads from AWS. Any call that is not on its read-only list is refused before it is sent. Use it on accounts you own or are authorized to review.</p>
-  <p>Results stay on this computer, in <code id="folder"></code>.</p>
+  <p>Scan results are saved on this computer, in <code id="folder"></code>. AWS Enum sends them nowhere, with one exception that you choose: if you connect a cloud model in the <b>Assistant</b> box, each question and the scan records it is about go to that provider. Names and IDs are replaced first unless you turn that off. The model on this computer sends nothing anywhere.</p>
+  <p>The assistant's index holds AWS documentation, © Amazon Web Services, Inc. or its affiliates, shortened and split into passages. AWS publishes it under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a>, and the index file is available under the same license.</p>
   <p><a href="https://github.com/bayanilla/AWS_Enum" target="_blank" rel="noopener noreferrer">Source and documentation on GitHub</a></p>
   <p>Copyright © 2027 Luis Bayanilla. Available under the <a href="https://polyformproject.org/licenses/noncommercial/1.0.0" target="_blank" rel="noopener noreferrer">PolyForm Noncommercial License 1.0.0</a>.</p>
   <form method="dialog" class="actions"><button>Close</button></form>
 </dialog>
 
+<dialog id="assistant-dialog" aria-labelledby="assistant-title">
+  <form id="assistant-form">
+    <h2 id="assistant-title">Assistant</h2>
+    <p class="hint">The assistant answers questions about a scan from the scan's own records and from AWS documentation, and cites both. Choose the model that writes the answers.</p>
+    <fieldset>
+      <legend>Model</legend>
+      <label class="choice"><input type="radio" name="provider" value="local"> <span><b>Model on this computer</b> (recommended)<br><span class="hint">Nothing leaves this computer. Start it with <code>docker compose up -d</code> in the AWS Enum folder, or use Ollama.</span></span></label>
+      <label class="choice"><input type="radio" name="provider" value="bedrock"> <span><b>Amazon Bedrock</b> in your AWS account</span></label>
+      <label class="choice"><input type="radio" name="provider" value="anthropic"> <span><b>Anthropic API</b> (Claude)</span></label>
+      <label class="choice"><input type="radio" name="provider" value="openai"> <span><b>OpenAI API</b>, or a gateway that works like it</span></label>
+      <p class="hint" id="cloud-locked" hidden>Cloud models are turned off on this computer by the AWS_ENUM_CLOUD_AI setting.</p>
+    </fieldset>
+    <div data-for="local">
+      <label class="field">Model name <input name="model_local" autocomplete="off"></label>
+      <label class="field">Address <input name="base_url_local" autocomplete="off"></label>
+      <p class="hint">Leave both empty for the model in the AWS Enum container.</p>
+    </div>
+    <div data-for="bedrock">
+      <label class="field">Region <input name="region" placeholder="us-east-1" autocomplete="off"></label>
+      <label class="field">AWS profile that may use Bedrock <input name="profile" placeholder="Default profile" autocomplete="off"></label>
+      <p class="hint">This is apart from the sign-in that scans, which can only read. Your data stays in your AWS account and region.</p>
+    </div>
+    <div data-for="openai">
+      <label class="field">Address <input name="base_url_openai" placeholder="https://api.openai.com/v1" autocomplete="off"></label>
+    </div>
+    <div data-for="bedrock anthropic openai">
+      <label class="field">Model <input name="model_cloud" autocomplete="off"></label>
+    </div>
+    <div data-for="anthropic openai">
+      <label class="field">API key <input name="api_key" type="password" autocomplete="off"></label>
+      <p class="hint">Kept in memory only. It is gone when AWS Enum stops.</p>
+    </div>
+    <div data-for="bedrock anthropic openai">
+      <label class="choice"><input type="checkbox" name="redact"> Replace account IDs, ARNs, addresses and resource names before sending (recommended)</label>
+      <p class="advice">Each question and the scan records it is about will go to this provider, under the terms of your account or key. A personal key is allowed, but check first that your organization or client permits sending their AWS details to it.</p>
+      <label class="choice"><input type="checkbox" name="acknowledged"> I may send this scan data to this provider</label>
+    </div>
+    <p class="hint" id="assistant-docs"></p>
+    <p class="error" id="assistant-error" role="alert"></p>
+    <p id="assistant-test-result" aria-live="polite"></p>
+    <div class="actions"><button type="button" id="assistant-test">Test</button><button type="button" id="assistant-cancel">Cancel</button><button type="submit" id="assistant-save" class="primary">Save</button></div>
+  </form>
+</dialog>
+
 <dialog id="asset-dialog" class="drawer"><div id="asset-body"></div></dialog>
 <script src="/static/overview.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/assistant.js"></script>
 </body>
 </html>
