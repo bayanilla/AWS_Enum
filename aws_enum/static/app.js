@@ -301,7 +301,7 @@ function show(name, changes = {}) {
   tab = name;
   Object.assign(filters, changes);
   document.querySelector(".tabs").replaceChildren(...TABS.map((t) =>
-    h("button", { role: "tab", "aria-selected": String(t === tab), onclick: () => show(t) }, t)));
+    h("button", { role: "tab", class: t === "Ask" ? "assistant-only" : "", "aria-selected": String(t === tab), onclick: () => show(t) }, t)));
   drawFilters();
   render();
 }
@@ -397,7 +397,7 @@ function findingList(groups, params) {
         body.replaceChildren(
           first.same_detail ? h("p", {}, first.detail) : "",
           h("p", {}, h("strong", {}, "What to do: "), first.next_step),
-          h("p", {}, h("button", { onclick: () => explain(first) }, "Explain with the assistant")),
+          h("p", { class: "assistant-only" }, h("button", { onclick: () => explain(first) }, "Explain with the assistant")),
           table(["Asset", "Account", "Region", ...(first.same_detail ? [] : ["Detail"])], found.rows.map((f) => h("tr", {},
             h("td", {}, f.asset ? h("button", { class: "link", onclick: () => details(f.asset) }, f.asset_name) : h("span", { class: "muted" }, "Whole account")),
             h("td", {}, names[f.account] || f.account), h("td", { class: "fixed" }, f.region), !first.same_detail && h("td", {}, f.detail)))),
@@ -537,7 +537,7 @@ async function details(key) {
   openDrawer(asset.name,
     facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", reachOf(asset)]]),
     ...(found.findings.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, found.findings.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)),
-      h("button", { class: "link", onclick: () => { $("asset-dialog").close(); explain(f); } }, "Explain"))))] : []),
+      h("button", { class: "link assistant-only", onclick: () => { $("asset-dialog").close(); explain(f); } }, "Explain"))))] : []),
     ...addresses(asset),
     ...inboundRules(found),
     h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules" && !(asset.details.network_interfaces && ADDRESS_DETAILS.includes(k))).map(([k, v]) => [title(k), v])),

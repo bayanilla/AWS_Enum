@@ -10,10 +10,19 @@ const newAsk = (scanId) => ({ scanId, finding: null, turns: [], busy: false, dra
 let ask = newAsk("");
 
 async function loadAssistant() {
-  assistant = await api("/api/assistant");
-  $("cloud-banner").hidden = !assistant.cloud;
-  $("cloud-banner").textContent = assistant.cloud
-    ? `Cloud model on: questions and the scan records they are about go to ${assistant.destination}${assistant.redact ? ", with account IDs, ARNs, addresses and names replaced first" : ", not redacted"}. Change this in the gear menu, Assistant.`
+  return showAssistant(await api("/api/assistant"));
+}
+
+// Shows the assistant's parts of the page or hides them, and says above every tab when a cloud model is connected.
+function showAssistant(settings) {
+  assistant = settings;
+  document.documentElement.dataset.assistant = assistant.on ? "on" : "off";
+  $("assistant-switch").checked = assistant.on;
+  if (!assistant.on && tab === "Ask") show("Overview");
+  const cloud = assistant.on && assistant.cloud;
+  $("cloud-banner").hidden = !cloud;
+  $("cloud-banner").textContent = cloud
+    ? `Cloud model on: questions and the scan records they are about go to ${assistant.destination}${assistant.redact ? ", with account IDs, ARNs, addresses and names replaced first" : ", not redacted"}. Change this in the gear menu, Assistant settings.`
     : "";
   return assistant;
 }
@@ -27,7 +36,7 @@ function explain({ title, severity, asset }) {
   resetAsk();
   ask.finding = { title, severity, asset: asset || "" };
   show("Ask");
-  submitQuestion("Explain this finding: why it matters, and what to do.");
+  submitQuestion("Explain this finding: what it means, and why it matters.");
 }
 
 // --- Showing answers -----------------------------------------------------------------------------
@@ -92,6 +101,18 @@ function passageList(passages) {
       h("div", { class: "muted" }, `${p.guide}, ${p.section}`), h("p", { class: "passage" }, p.text.slice(0, 700) + (p.text.length > 700 ? "…" : ""))))));
 }
 
+// Where AWS explains the fix. The assistant gives no advice of its own, because a model's fix can be wrong even
+// when it cites a real page.
+function fixList(r) {
+  const pages = r.fixes.filter((page) => docsLink(page.url));
+  if (!pages.length && !r.withheld) return false; // the question was not about anything to fix
+  return h("div", { class: "fixes" },
+    r.withheld > 0 && h("p", { class: "advice" }, "Part of the model's answer read like advice on a fix and was taken out. The assistant does not give that advice."),
+    h("p", {}, h("strong", {}, "How to fix it: "), pages.length ? "AWS explains it in its documentation." : "look in the AWS documentation pages listed here."),
+    pages.length > 0 && h("ul", {}, pages.map((page) => h("li", {}, h("a", { href: page.url, target: "_blank", rel: "noopener noreferrer" }, page.title),
+      pages.length > 1 && h("span", { class: "muted" }, ` for “${page.finding}”`)))));
+}
+
 function turnView(turn, n) {
   const key = `turn-${n}`;
   const cite = (id) => {
@@ -107,12 +128,14 @@ function turnView(turn, n) {
   const r = turn.result;
   if (r.mode === "search") {
     return h("section", { class: "panel turn" }, head, h("p", { class: "advice" }, r.note),
+      r.fixes.length > 0 && fixList(r),
       r.passages.length ? passageList(r.passages) : h("p", { class: "muted" }, "No documentation matched. Try other words."));
   }
   return h("section", { class: "panel turn" }, head,
-    formatted(r.answer || "The model gave an empty answer.", cite),
+    formatted(r.answer || (r.withheld ? "Nothing is left to show: the whole answer was advice on a fix." : "The model gave an empty answer."), cite),
     ...r.unknown_names.map((name) => h("p", { class: "advice" }, `AWS defines no action or condition key named ${name}. Treat that part of the answer as wrong.`)),
-    !r.cited?.length && h("p", { class: "advice" }, "This answer cites no sources, so check it before relying on it."),
+    r.answer && !r.cited?.length && h("p", { class: "advice" }, "This answer cites no sources, so check it before relying on it."),
+    fixList(r),
     h("details", { class: "source-box", open: true }, h("summary", {}, "Sources"), sourceList({ ...r }, key)),
     h("p", { class: "hint" }, `Answered by ${r.model}, ${r.sent_to ? `through ${r.sent_to}${r.redacted ? ", with names and IDs replaced" : ", not redacted"}` : "on this computer"}. AI answers can be wrong: check the sources.`));
 }
@@ -231,6 +254,14 @@ function assistantBody() {
 }
 
 $("assistant-open").onclick = openAssistant;
+$("assistant-switch").onchange = async (event) => {
+  try {
+    showAssistant(await api("/api/assistant/switch", { on: event.target.checked }));
+  } catch (error) {
+    event.target.checked = !event.target.checked;
+    banner(error.message);
+  }
+};
 $("assistant-cancel").onclick = () => $("assistant-dialog").close();
 for (const input of document.querySelectorAll("#assistant-form [name=provider]")) input.onchange = showProviderFields;
 $("assistant-form").onsubmit = async (event) => {

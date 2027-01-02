@@ -47,7 +47,7 @@ _OFF = {
         "medium",
         "GuardDuty is off",
         "Threat detection will not raise alerts.",
-        "Turn on GuardDuty in every region you use.",
+        "Turn on GuardDuty in every region, including the regions you do not use.",
     ),
     "Config": (
         "low",
@@ -77,7 +77,8 @@ _OFF = {
         "low",
         "Running instances are out of reach of Systems Manager",
         "Responders cannot use Systems Manager to run commands on them or collect evidence.",
-        "Install the agent and attach an instance profile that allows Systems Manager.",
+        "Install the agent, attach an instance profile that allows Systems Manager, and check that the "
+        "instance can reach the Systems Manager endpoints.",
     ),
 }
 _PARTIAL = {
@@ -103,7 +104,8 @@ _PARTIAL = {
         "low",
         "Some running instances are out of reach of Systems Manager",
         "Responders cannot use Systems Manager to run commands on them or collect evidence.",
-        "Install the agent and attach an instance profile that allows Systems Manager.",
+        "Install the agent, attach an instance profile that allows Systems Manager, and check that the "
+        "instance can reach the Systems Manager endpoints.",
     ),
 }
 _FAILING = {
@@ -560,24 +562,28 @@ _UNENCRYPTED = {
     "volume": (
         "EBS volume",
         "low",
-        "Copy it through an encrypted snapshot and swap the volume, and turn on EBS encryption by default.",
+        "Take a snapshot, create an encrypted volume from it and swap the volumes. Also turn on EBS encryption "
+        "by default, which covers new volumes only.",
     ),
     "snapshot": ("EBS snapshot", "low", "Copy it with encryption on, then delete this copy."),
     "file system": ("EFS file system", "low", "Create an encrypted file system and copy the data across."),
     "database": (
         "Database",
         "medium",
-        "Restore an encrypted copy from a snapshot and switch the application over.",
+        "It cannot be encrypted in place. Restore a snapshot of it with encryption on, then switch the "
+        "application over.",
     ),
     "database cluster": (
         "Database cluster",
         "medium",
-        "Restore an encrypted copy from a snapshot and switch the application over.",
+        "It cannot be encrypted in place. Restore a snapshot of it with encryption on, then switch the "
+        "application over.",
     ),
     "database snapshot": (
         "Database snapshot",
         "medium",
-        "Copy it with encryption on, then delete this copy.",
+        "Make an encrypted copy, then delete this one. A snapshot of an Aurora cluster cannot be encrypted by "
+        "copying it: restore it to an encrypted cluster and take a new snapshot.",
     ),
     "data warehouse": (
         "Data warehouse",

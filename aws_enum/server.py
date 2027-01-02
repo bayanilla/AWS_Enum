@@ -340,6 +340,12 @@ def create_app(
         assistant.save()
         return describe_assistant()
 
+    @app.post("/api/assistant/switch")
+    def switch_assistant():
+        body = request.get_json()
+        assistant.switch(isinstance(body, dict) and body.get("on") is True)
+        return describe_assistant()
+
     @app.post("/api/assistant/test")
     def test_assistant():
         request.get_json()  # a page on another port can send a form here, but not JSON

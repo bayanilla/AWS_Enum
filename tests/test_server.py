@@ -128,7 +128,7 @@ def test_the_next_free_port_is_used_when_the_default_is_taken(taken, served, mon
 def test_starting_the_page_unpacks_the_documentation_that_comes_with_it(served, monkeypatch, capsys):
     monkeypatch.setattr("aws_enum.__main__._in_use", lambda port: False)
     assert main(["ui", "--no-browser"]) == 0
-    assert "Unpacked the AWS documentation" in capsys.readouterr().out
+    assert "Unpacked the copy of the AWS documentation" in capsys.readouterr().out
     info = docs.Index().info()
     assert info["pack"] == "core" and int(info["pages"]) > 5000 and "CC BY-SA 4.0" in info["license"]
     assert main(["ui", "--no-browser"]) == 0

@@ -6,6 +6,23 @@ The assistant answers questions about a scan, such as “Which roles can another
 
 By default the model runs on your computer and nothing leaves it.
 
+## Turn it on
+
+The assistant is a preview, and it is off until you turn it on. Open the gear menu and tick **Assistant (preview)**. The **Ask** tab, the **Explain** buttons on findings and **Assistant settings** in the gear menu then appear. AWS Enum remembers the choice on this computer.
+
+To hide the assistant again, clear the box. While it is off, AWS Enum asks no model anything. The rest of AWS Enum does not use the assistant.
+
+## No advice on fixes
+
+The assistant explains what the scan shows and why it matters. It does not say how to fix anything. A model can cite a real page and still give a fix that does not work: in a test, ours suggested closing a public S3 bucket with `BlockPublicPolicy`, which only stops new public policies and leaves the bucket open.
+
+- Under each answer about a finding, AWS Enum links the AWS documentation page that explains the fix. These links come from a fixed list and not from the model.
+- The model is told to give no advice. AWS Enum also checks each answer before it shows it, and takes out sentences that read like advice, settings or commands. The page says so when that happens.
+- The check goes by wording, and it prefers to take out too much. It reads English only, so an answer in another language is held back whole.
+- The check can miss advice that is worded in a way it does not know, and it does not check whether what the model says about a setting is true. Read the AWS page before you change anything.
+
+The **What to do** line on a finding is not from a model. It is fixed text that comes with AWS Enum, and it is there whether the assistant is on or off.
+
 ## Start the model
 
 The model runs in a container. You need [Docker Desktop](https://docs.docker.com/get-started/get-docker/) or Docker Engine. In the AWS Enum folder, run:
@@ -24,7 +41,7 @@ To stop it, run `docker compose down`.
 
 ## Ask
 
-[![Ask tab with an explanation of a public S3 bucket: why it matters, what to do, and the scan records and AWS documentation pages the answer cites](../screenshots/assistant.png)](../screenshots/assistant.png)
+[![Ask tab with an explanation of a public S3 bucket: what it means, why it matters, the AWS documentation page on the fix, and the sources the answer cites](../screenshots/assistant.png)](../screenshots/assistant.png)
 
 1. Open a scan and select the **Ask** tab.
 2. Type a question and select **Ask**.
@@ -58,7 +75,7 @@ The container runs the model on the processor. Two setups use a graphics chip in
 | Mac with Apple silicon | Docker on a Mac cannot use the graphics chip. Install [Ollama](https://ollama.com/download) instead, run `ollama pull gemma4:e2b` once, and do not start the container. AWS Enum finds Ollama at the same address. Ollama installed this way contacts ollama.com on its own unless you set `OLLAMA_NO_CLOUD=1` for it. |
 | Linux with an NVIDIA card | Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), remove the `#` from the `deploy` lines in `compose.yaml`, and run `MODEL_TARGET=gpu docker compose up -d --build`. That image is about 9 GB. |
 
-To use another model, enter its name under **Assistant** in the gear menu, or set `AWS_ENUM_MODEL` before you start AWS Enum. With the container, also change `MODEL` and the image name in `compose.yaml` and build again. Any model that Ollama offers works, and so does any server on this computer that speaks the OpenAI chat API, such as llama.cpp's `llama-server`: enter its address under **Assistant**.
+To use another model, enter its name under **Assistant settings** in the gear menu, or set `AWS_ENUM_MODEL` before you start AWS Enum. With the container, also change `MODEL` and the image name in `compose.yaml` and build again. Any model that Ollama offers works, and so does any server on this computer that speaks the OpenAI chat API, such as llama.cpp's `llama-server`: enter its address there too.
 
 ### Which model
 
@@ -93,7 +110,7 @@ The AWS documentation needs no download either. It is in the `docs-index` folder
 
 This is off unless you turn it on. Do it only if your organization, or your client, allows their AWS details to go to that provider.
 
-1. Open the gear menu and select **Assistant**.
+1. Open the gear menu and select **Assistant settings**.
 2. Choose **Amazon Bedrock**, **Anthropic API** or **OpenAI API**, and fill in what it asks for.
 3. Tick **I may send this scan data to this provider** and select **Save**. **Test** asks the model for one word.
 
@@ -106,12 +123,12 @@ This is off unless you turn it on. Do it only if your organization, or your clie
 What is sent, and what is not:
 
 - Each question, the scan records it is about, and the last few answers go to the provider. The documentation passages go too. Nothing else does, and a scan is never sent whole.
-- Before sending, AWS Enum replaces account IDs, ARNs, IP addresses, access key IDs, resource names and tag values with placeholders such as `ACCOUNT-001`, and puts the real values back in the answer on your computer. If an account ID or ARN is still there after that, nothing is sent. You can turn this off in the **Assistant** box.
+- Before sending, AWS Enum replaces account IDs, ARNs, IP addresses, access key IDs, resource names and tag values with placeholders such as `ACCOUNT-001`, and puts the real values back in the answer on your computer. If an account ID or ARN is still there after that, nothing is sent. You can turn this off in **Assistant settings**.
 - While a cloud model is connected, a bar at the top of every tab says where questions go.
 - API keys are kept in memory only. They are never written to disk, so you enter them again after a restart.
 - The Bedrock profile is apart from the sign-in that scans. The scan's read-only list in `aws_enum/permissions.py` does not change, and the assistant's own session can make one call only, Bedrock's `Converse`.
 
-To remove the choice on a computer, set this before you start AWS Enum. The **Assistant** box then offers the local model only, and a saved cloud setting is ignored.
+To remove the choice on a computer, set this before you start AWS Enum. **Assistant settings** then offers the local model only, and a saved cloud setting is ignored.
 
 ```sh
 export AWS_ENUM_CLOUD_AI=off
@@ -132,8 +149,10 @@ You can search it without a model:
 
 | What you see | What to do |
 | --- | --- |
+| No **Ask** tab | Open the gear menu and tick **Assistant (preview)**. |
+| The whole answer was advice on a fix | Nothing was left after AWS Enum took the advice out. Ask what the finding means, and open the linked AWS page for the fix. |
 | No local model answered | Run `docker compose up -d` in the AWS Enum folder and ask again. `docker compose logs model` shows why it did not start. |
-| The model was not found | Ollama is running but has no such model. Run `ollama pull gemma4:e2b`, or correct the name under **Assistant**. |
+| The model was not found | Ollama is running but has no such model. Run `ollama pull gemma4:e2b`, or correct the name under **Assistant settings**. |
 | The AWS documentation index is not installed | Start AWS Enum with `./start.sh`, which unpacks it from the `docs-index` folder. |
 | Answers are slow | See [Make it faster](#make-it-faster). Shorter questions about one asset or one finding are the quickest. |
 | Redaction left an account ID or ARN | Something in the question looks like an ARN that AWS Enum could not replace. Reword the question, or use the local model. |
