@@ -8,8 +8,8 @@ from botocore.exceptions import ClientError
 from aws_enum import collect_global, context, demo, scanner
 from aws_enum.analyze import _untagged_gap
 from aws_enum.collect_global import _unused
-from aws_enum.collect_regional import SOURCES, explored_resources
-from aws_enum.model import Account, Scan
+from aws_enum.collect_regional import SOURCES, _unlisted, explored_resources
+from aws_enum.model import Account, Scan, category
 
 
 def found(result, title, account=None):
@@ -308,3 +308,80 @@ def test_instance_addresses(result):
     assert web["private_ips"] == web["network_interfaces"][0]["private_ips"]
     assert web["public_ips"] == web["elastic_ips"] == [eip["public_ip"]]
     assert eip["attached_to"] == next(a for a in result["assets"] if a["name"] == "web-01")["id"]
+
+
+def test_the_management_account_is_known_when_the_account_list_is_refused(accounts, monkeypatch):
+    """A member account can see which account manages it, but usually not list the others."""
+    original = botocore.client.BaseClient._make_api_call
+    management, own = "999999999999", "111111111111"
+
+    def member(self, operation, parameters):
+        if operation == "DescribeOrganization":
+            return {"Organization": {"Id": "o-example", "MasterAccountId": management}}
+        if operation == "ListAccounts":
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, operation)
+        return original(self, operation, parameters)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", member)
+    scan = Scan("test", {})
+    members, known = scanner._organization(scan, boto3.Session(), own, "us-east-1", required=False)
+    assert (members, known) == ([], {management})
+    assert [g.what.startswith("Organization account list") for g in scan.gaps.values()] == [True]
+
+
+@pytest.mark.parametrize(
+    ("path", "name", "ours"),
+    [
+        ("/managed/", "AWSManagedExampleRole", True),
+        ("/aws-reserved/sso.amazonaws.com/", "AWSReservedSSO_Example", True),
+        ("/managed/", "deploy", False),
+        ("/", "AWSManagedExampleRole", False),
+    ],
+)
+def test_roles_that_aws_manages_are_not_offered_for_removal(path, name, ours):
+    assert collect_global._managed_by_aws({"Path": path, "RoleName": name}) is ours
+
+
+@pytest.mark.parametrize(
+    ("service", "type_", "expected"),
+    [
+        ("memorydb", "parametergroup", "Everything else"),
+        ("memorydb", "acl", "Everything else"),
+        ("rds", "cluster pg", "Everything else"),
+        ("memorydb", "cluster", "Databases"),
+        ("rds", "database", "Databases"),
+        ("iam", "user", "Identity"),
+    ],
+)
+def test_database_settings_are_not_databases(service, type_, expected):
+    assert category(service, type_) == expected
+
+
+def list_by_tag(*arns, facts=()):
+    """What is added for resources that only the tag service lists, next to an instance that EC2 listed."""
+    scan = Scan("test", {})
+    ctx = context.Context(scan, None, "111111111111", "us-east-1", "aws", "us-east-1", {"111111111111"})
+    for fact in facts:
+        ctx.fact(fact, True)
+    ctx.asset("ec2", "instance", "i-1", arn=ctx.arn("ec2", "instance/i-1"))
+    record = _unlisted(ctx)
+    return [a and (a.service, a.type, a.id) for a in (record(arn, {}, "test") for arn in arns)]
+
+
+def test_an_instance_that_systems_manager_also_lists_appears_once():
+    ssm = "arn:aws:ssm:us-east-1:111111111111:managed-instance/"
+    assert list_by_tag(f"{ssm}i-1", f"{ssm}i-2", f"{ssm}mi-3") == [
+        None,
+        ("ec2", "instance", "i-2"),
+        ("ssm", "managed instance", "mi-3"),
+    ]
+
+
+def test_groups_and_rules_that_ec2_did_not_list_are_left_out_only_when_it_was_read():
+    ec2 = "arn:aws:ec2:us-east-1:111111111111:"
+    arns = (f"{ec2}security-group/sg-1", f"{ec2}security-group-rule/sgr-1")
+    assert list_by_tag(*arns, facts=["security_groups_read"]) == [None, None]
+    assert list_by_tag(*arns) == [
+        ("ec2", "security group", "sg-1"),
+        ("ec2", "security group rule", "sgr-1"),
+    ]
