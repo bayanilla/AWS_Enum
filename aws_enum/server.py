@@ -14,6 +14,7 @@ import boto3
 from flask import Flask, Response, abort, jsonify, redirect, request, send_from_directory
 
 from . import __version__, scanner
+from .assistant import Assistant, AssistantError
 from .branding import MAX_REQUEST_BYTES, BrandingFile
 from .credentials import Credentials
 from .permissions import iam_policy
@@ -28,12 +29,14 @@ def create_app(
     key: str | None = None,
     demo: bool = False,
     branding: BrandingFile | None = None,
+    assistant: Assistant | None = None,
 ) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["KEY"] = key or secrets.token_urlsafe(24)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
     store = store or Store()
     branding = branding or BrandingFile()
+    assistant = assistant or Assistant()
     credentials = Credentials()
     running: dict[str, scanner.Scan] = {}
     app.config["RUNNING"] = running
@@ -66,7 +69,8 @@ def create_app(
         return response
 
     @app.errorhandler(scanner.ScanError)
-    def scan_error(error):
+    @app.errorhandler(AssistantError)
+    def refused(error):
         return jsonify(error=str(error)), 400
 
     @app.get("/")
@@ -321,6 +325,34 @@ def create_app(
         rows = store.account_rows(scan_id) if kind == "accounts" else store.rows(scan_id, kind)
         name = f"attachment; filename=aws-enum-{scan_id}-{kind}.csv"
         return Response(csv_lines(rows), mimetype="text/csv", headers={"Content-Disposition": name})
+
+    def describe_assistant():
+        return jsonify({**assistant.settings.describe(), "docs": assistant.docs_info()})
+
+    @app.get("/api/assistant")
+    def show_assistant():
+        return describe_assistant()
+
+    @app.post("/api/assistant")
+    def change_assistant():
+        body = request.get_json()
+        assistant.settings.update(body if isinstance(body, dict) else {})
+        assistant.save()
+        return describe_assistant()
+
+    @app.post("/api/assistant/test")
+    def test_assistant():
+        request.get_json()  # a page on another port can send a form here, but not JSON
+        return jsonify(reply=assistant.test())
+
+    @app.post("/api/scans/<scan_id>/ask")
+    def ask(scan_id):
+        found(scan_id)
+        body = request.get_json()
+        body = body if isinstance(body, dict) else {}
+        history = body.get("history") if isinstance(body.get("history"), list) else []
+        question = str(body.get("question") or "")
+        return jsonify(assistant.ask(store, scan_id, question, body.get("finding"), history))
 
     return app
 

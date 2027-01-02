@@ -296,3 +296,12 @@ def test_internet_facing_tells_no_from_not_checked(client, result):
     assert unchecked and {r["reach"] for r in unchecked} == {"not checked"}
     one = get(client, result, "asset", key=checked[0]["key"])["asset"]
     assert one["reach"] == "no"
+
+
+def test_assets_that_words_name(store, result):
+    role = next(a for a in result["assets"] if a["type"] == "role")
+    bucket = next(a for a in result["assets"] if a["type"] == "bucket")
+    words = [role["arn"].upper(), bucket["name"], "no-such-asset", ""]
+    assert {a["key"] for a in store.named(result["id"], words)} == {role["key"], bucket["key"]}
+    assert store.named(result["id"], []) == []
+    assert store.named("20200101-000000-abcdef", words) == []

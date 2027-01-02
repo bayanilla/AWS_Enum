@@ -842,6 +842,21 @@ class Store:
             found.setdefault(row["id"], self._row("assets", row))
         return found
 
+    def named(self, scan_id: str, words, limit: int = 50) -> list[dict]:
+        """The assets that have one of these words as their ID, name or ARN, whatever the case of its letters.
+
+        The search box asks which assets match some words. The assistant asks the opposite, which assets a
+        question mentions, and cannot read every asset of a large scan to find out.
+        """
+        wanted = json.dumps(sorted({str(word).lower() for word in words if word}))
+        found = self._all(
+            f"WITH wanted AS (SELECT value FROM json_each(?)) SELECT {_LISTED}, arn FROM assets "
+            "WHERE scan_id = ? AND (lower(id) IN wanted OR lower(name) IN wanted OR lower(arn) IN wanted) "
+            f"ORDER BY {_ORDER['assets']} LIMIT ?",
+            (wanted, scan_id, limit),
+        )
+        return [self._listed(row) for row in found]
+
     def finding_groups(self, scan_id: str, wanted: dict) -> dict:
         """Findings that match, as one line for each severity and title, and how many assets could not be told."""
         where, params = self._filter("findings", scan_id, wanted)

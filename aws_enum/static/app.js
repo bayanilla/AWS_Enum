@@ -14,7 +14,7 @@ function h(tag, props = {}, ...children) {
   return el;
 }
 
-const TABS = ["Overview", "Assets", "Exposure", "Visibility", "Gaps"];
+const TABS = ["Overview", "Assets", "Exposure", "Visibility", "Gaps", "Ask"];
 const SOURCES = ["CloudTrail", "GuardDuty", "Config", "Security Hub", "Access Analyzer", "VPC flow logs", "Host access"];
 const SEVERITIES = ["critical", "high", "medium", "low"];
 const PAGE = 200;
@@ -267,6 +267,7 @@ function picker(key, label, values, text = (v) => v) {
 
 let typing;
 function drawFilters() {
+  if (tab === "Ask") return $("filters").replaceChildren(); // a question is about the whole scan
   const parts = [];
   if (tab === "Overview") {
     parts.push(viewPicker());
@@ -314,7 +315,7 @@ async function render(more = false) {
   mode = more;
   if (!more) listed = { rows: [] };
   try {
-    const parts = await { Overview: overview, Assets: assetTable, Exposure: exposure, Visibility: visibility, Gaps: gaps }[tab]();
+    const parts = await { Overview: overview, Assets: assetTable, Exposure: exposure, Visibility: visibility, Gaps: gaps, Ask: askView }[tab]();
     if (mine === drawing) $("view").replaceChildren(...parts.flat().filter(Boolean)); // a newer request has not overtaken this one
   } catch (error) {
     if (mine === drawing) banner(error.message);
@@ -396,6 +397,7 @@ function findingList(groups, params) {
         body.replaceChildren(
           first.same_detail ? h("p", {}, first.detail) : "",
           h("p", {}, h("strong", {}, "What to do: "), first.next_step),
+          h("p", {}, h("button", { onclick: () => explain(first) }, "Explain with the assistant")),
           table(["Asset", "Account", "Region", ...(first.same_detail ? [] : ["Detail"])], found.rows.map((f) => h("tr", {},
             h("td", {}, f.asset ? h("button", { class: "link", onclick: () => details(f.asset) }, f.asset_name) : h("span", { class: "muted" }, "Whole account")),
             h("td", {}, names[f.account] || f.account), h("td", { class: "fixed" }, f.region), !first.same_detail && h("td", {}, f.detail)))),
@@ -534,7 +536,8 @@ async function details(key) {
   const tags = Object.entries(asset.tags);
   openDrawer(asset.name,
     facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", reachOf(asset)]]),
-    ...(found.findings.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, found.findings.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)))))] : []),
+    ...(found.findings.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, found.findings.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)),
+      h("button", { class: "link", onclick: () => { $("asset-dialog").close(); explain(f); } }, "Explain"))))] : []),
     ...addresses(asset),
     ...inboundRules(found),
     h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules" && !(asset.details.network_interfaces && ADDRESS_DETAILS.includes(k))).map(([k, v]) => [title(k), v])),

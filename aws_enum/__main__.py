@@ -14,7 +14,7 @@ import webbrowser
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import __version__, scanner
+from . import __version__, docs, scanner
 from .permissions import iam_policy
 from .server import create_app
 from .store import Store
@@ -77,15 +77,62 @@ def main(argv: list[str] | None = None) -> int:
 
     commands.add_parser("policy", help="print the least-privilege IAM policy for this tool")
 
+    index = commands.add_parser("docs", help="the AWS documentation index that the assistant answers from")
+    docs_commands = index.add_subparsers(dest="docs_command", required=True)
+    build = docs_commands.add_parser("build", help="download AWS documentation and build an index from it")
+    build.add_argument("--full", action="store_true", help="add every AWS guide after the core ones")
+    build.add_argument("--out", type=Path, help="where to write; default is where AWS Enum looks for it")
+    build.add_argument("--workers", type=int, default=4, help="pages read at once")
+    install = docs_commands.add_parser("install", help="use an index file (.sqlite or .sqlite.gz)")
+    install.add_argument("file", type=Path)
+    search = docs_commands.add_parser("search", help="search the index, without a model")
+    search.add_argument("query", nargs="+")
+    docs_commands.add_parser("info", help="show which index is in use")
+
     args = parser.parse_args(argv if argv is not None else sys.argv[1:] or ["ui"])
     if args.command == "policy":
         print(json.dumps(iam_policy(), indent=2))
         return 0
+    if args.command == "docs":
+        return _docs(args)
     if args.command == "resume":
         return _resume(args)
     if args.command in ("list", "delete"):
         return _saved(args)
     return _scan(args) if args.command == "scan" else _ui(args)
+
+
+def _docs(args) -> int:
+    try:
+        if args.docs_command == "build":
+            out = args.out or docs.default_path()
+            built = docs.build(
+                out, full=args.full, workers=args.workers, log=lambda line: print(line, file=sys.stderr)
+            )
+            print(f"{built['pages']} pages, {built['passages']} passages, {built['skipped']} skipped")
+            print(out)
+        elif args.docs_command == "install":
+            print(docs.install(args.file))
+        elif args.docs_command == "info":
+            info = docs.Index().info()
+            print(f"{docs.default_path()}\n{info['pack']} pack, built {info['built']}, {info['pages']} pages")
+            print(info["license"])
+        else:
+            for found in docs.Index().search(" ".join(args.query)):
+                print(f"{found.title} ({found.guide}, {found.section})\n{found.url}\n{found.text[:400]}\n")
+    except docs.DocsError as error:
+        print(error, file=sys.stderr)
+        return 2
+    return 0
+
+
+def _install_docs() -> None:
+    """Unpack the AWS documentation index that came with this copy, the first time and after an update."""
+    try:
+        if docs.install_shipped():
+            print("Unpacked the AWS documentation that the assistant answers from.")
+    except (docs.DocsError, OSError) as error:
+        print(f"The AWS documentation for the assistant could not be unpacked: {error}", file=sys.stderr)
 
 
 def _scan(args) -> int:
@@ -244,6 +291,7 @@ def _ui(args) -> int:
             return 2
         start()
         store = Store(Path(tempfile.mkdtemp(prefix="aws-enum-demo-")))
+    _install_docs()
     app = create_app(store, demo=args.demo)
     url = f"http://127.0.0.1:{port}/?key={app.config['KEY']}"
     print(f"Open {url}\nPress Ctrl+C to stop.")
