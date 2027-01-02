@@ -42,12 +42,14 @@ def create_app(
     def authorize():
         if request.host.rsplit(":", 1)[0] not in LOCAL_HOSTS:
             abort(403)  # a web page that points its own name at this computer
+        # Browsers send a cookie to every port, so each running copy needs its own name for it.
+        cookie = f"{COOKIE}_{request.host.rpartition(':')[2]}"
         given = request.args.get("key", "") if request.path == "/" else ""
         if given and hmac.compare_digest(given.encode(), app.config["KEY"].encode()):
             response = redirect("/")
-            response.set_cookie(COOKIE, app.config["KEY"], httponly=True, samesite="Strict")
+            response.set_cookie(cookie, app.config["KEY"], httponly=True, samesite="Strict")
             return response
-        if not hmac.compare_digest(request.cookies.get(COOKIE, "").encode(), app.config["KEY"].encode()):
+        if not hmac.compare_digest(request.cookies.get(cookie, "").encode(), app.config["KEY"].encode()):
             return Response(
                 "Open the full address that aws-enum printed when it started.", 403, mimetype="text/plain"
             )

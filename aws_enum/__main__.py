@@ -17,6 +17,8 @@ from .permissions import iam_policy
 from .server import create_app
 from .store import Store
 
+DEFAULT_PORT = 8750
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="aws-enum", description="Read-only AWS inventory and exposure.")
@@ -24,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command")
 
     ui = commands.add_parser("ui", help="open the web UI (default)")
-    ui.add_argument("--port", type=int, default=8750)
+    ui.add_argument("--port", type=int, help=f"default is {DEFAULT_PORT}, or the next free port")
     ui.add_argument("--no-browser", action="store_true", help="print the address and do not open it")
     ui.add_argument("--demo", action="store_true", help="use a simulated organization, with no AWS account")
 
@@ -71,15 +73,33 @@ def _scan(args) -> int:
     return 0
 
 
-def _ui(args) -> int:
+def _in_use(port: int) -> bool:
     with socket.socket() as probe:
-        if probe.connect_ex(("127.0.0.1", args.port)) == 0:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _ui(args) -> int:
+    port = args.port or DEFAULT_PORT
+    if _in_use(port):
+        if args.port:
             print(
-                f"Port {args.port} is in use, most likely because AWS Enum is already running in another terminal. "
-                f"Press Ctrl+C there first, or add --port {args.port + 1} to run a second copy.",
+                f"Port {port} is in use. Choose another, or leave out --port to have one found.",
                 file=sys.stderr,
             )
             return 1
+        port = next((p for p in range(DEFAULT_PORT + 1, DEFAULT_PORT + 20) if not _in_use(p)), None)
+        if port is None:
+            print(
+                f"Ports {DEFAULT_PORT} to {DEFAULT_PORT + 19} are all in use. Stop a copy of AWS Enum with Ctrl+C "
+                "in its terminal, or choose a port with --port.",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"Port {DEFAULT_PORT} is in use, so this copy uses port {port}. AWS Enum may still be running in "
+            "another terminal. If you don't need that copy, press Ctrl+C there.",
+            file=sys.stderr,
+        )
     store = None
     if args.demo:
         try:
@@ -90,7 +110,7 @@ def _ui(args) -> int:
         start()
         store = Store(Path(tempfile.mkdtemp(prefix="aws-enum-demo-")))
     app = create_app(store, demo=args.demo)
-    url = f"http://127.0.0.1:{args.port}/?key={app.config['KEY']}"
+    url = f"http://127.0.0.1:{port}/?key={app.config['KEY']}"
     print(f"Open {url}\nPress Ctrl+C to stop.")
     if not args.no_browser and (sys.platform != "linux" or os.environ.get("DISPLAY")):
         threading.Timer(0.8, webbrowser.open, [url]).start()
@@ -98,9 +118,9 @@ def _ui(args) -> int:
 
     WSGIRequestHandler.log_request = lambda *_: None  # the first request carries the key
     try:
-        make_server("127.0.0.1", args.port, app, threaded=True).serve_forever()
+        make_server("127.0.0.1", port, app, threaded=True).serve_forever()
     except OSError as error:
-        print(f"Could not listen on port {args.port}: {error.strerror}. Try --port.", file=sys.stderr)
+        print(f"Could not listen on port {port}: {error.strerror}. Try --port.", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 0
