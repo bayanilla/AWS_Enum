@@ -36,17 +36,23 @@ To scan an **organization**, sign in to a delegated administrator account, such 
 
 The starting profile also needs `sts:AssumeRole` on the member role, and each member role must trust the account you start from.
 
+Accounts are scanned several at a time and saved as they finish, so a scan that is interrupted can be resumed. [Large organizations](LARGE_ORGANIZATIONS.md) covers that, and has a CloudFormation template that creates the role in every account.
+
 ## Scan without the page
 
-You can also scan without the page. The result appears in the page the next time you open it. Run `. .venv/bin/activate` first, so that the terminal finds `aws-enum`:
+You can also scan without the page. The result is saved, and appears in the page the next time you open it. Add `--out my.scan.json` for a JSON file as well. Run `. .venv/bin/activate` first, so that the terminal finds `aws-enum`:
 
 ```sh
 aws-enum scan --profile my-profile
 aws-enum scan --profile my-profile --organization --role SecurityAudit --region us-east-1 --region eu-west-1
+aws-enum list
+aws-enum resume
 ```
+
+`aws-enum list` shows saved scans, and `aws-enum resume` carries on the latest one that did not finish.
 
 ## Where results are kept
 
-Scans are saved in `~/.aws-enum/scans`, readable only by you. They describe your accounts in detail, so treat them as sensitive. Delete the files to remove them.
+Scans are saved in `~/.aws-enum/scans`, in one database file that only you can read. They describe your accounts in detail, so treat them as sensitive. `aws-enum delete SCAN-ID` removes one scan, and deleting the folder removes them all.
 
 The page is served to your computer only, and needs the key in the address that `aws-enum` prints. Credentials are never saved or added to a scan.

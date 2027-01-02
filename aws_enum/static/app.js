@@ -21,7 +21,7 @@ const PAGE = 200;
 const ADMIN_LIMIT = "“Administrator” means that a policy grants full access. Explicit denies, permissions boundaries and organization policies can take some of it away, and are not checked. Other ways to gain full access are not checked either.";
 const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
-let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
+let setup, scan, names = {}, tab = "Overview", poll; // scan is the open scan's state, without its rows
 const TAB_FILTERS = { text: "", region: "", type: "", category: "", severity: "", area: "", public: "", gone: "" }; // cleared on a change of tab
 let filters = { ...TAB_FILTERS, account: "" };
 
@@ -51,6 +51,8 @@ const severity = (level) => h("span", { class: "tag" }, h("span", { class: `dot 
 const mark = (status) => h("span", { class: `mark ${status === "n/a" ? "none" : status}` }, MARKS[status][0]);
 
 // --- Loading -------------------------------------------------------------------------------------
+// The page never holds a whole scan. It asks the local server for the scan's state, a summary, or one page of
+// rows, so a scan of a thousand accounts opens as fast as a scan of one.
 
 async function start() {
   setup = await api("/api/setup");
@@ -59,6 +61,7 @@ async function start() {
   $("version").textContent = setup.version;
   $("folder").textContent = setup.folder;
   $("policy").textContent = JSON.stringify(setup.policy, null, 2);
+  $("scan-form").accounts_at_once.value = setup.accounts_at_once;
   if (setup.demo) {
     banner("Demo: this is a simulated organization, not a real AWS account. Some gaps are limits of the simulator.");
     $("scan-form").role.value = "SecurityAudit";
@@ -69,19 +72,22 @@ async function start() {
   await refreshScans();
 }
 
+const STATES = { running: "running in another window", cancelled: "stopped early", failed: "failed", paused: "paused, sign-in ran out", interrupted: "interrupted" };
+
 async function refreshScans(select) {
   const scans = await api("/api/scans");
   const label = (s) => {
     const who = s.accounts.length > 1 ? count(s.accounts.length, "account") : s.accounts[0]?.name || s.accounts[0]?.id || "no account";
-    return `${when(s.started)}, ${who}${s.status === "done" ? "" : ` (${s.status})`}`;
+    const state = s.live ? "running" : s.status === "done" ? "" : STATES[s.status] || s.status;
+    return `${when(s.started)}, ${who}${state && ` (${state})`}`;
   };
   $("scan-select").replaceChildren(...scans.map((s) => h("option", { value: s.id }, label(s))));
   document.querySelector(".scan-picker").hidden = !scans.length;
   $("empty").hidden = scans.length > 0;
-  const running = scans.find((s) => s.status === "running");
+  const running = scans.find((s) => s.live); // a scan that another copy of AWS Enum runs is opened like a saved one
   if (running) {
     $("scan-select").value = running.id;
-    watch(running);
+    watch(await api(`/api/scans/${running.id}/progress`));
   } else if (scans.length) {
     $("scan-select").value = select || scans[0].id;
     await open($("scan-select").value);
@@ -93,42 +99,139 @@ function banner(text) {
   $("banner").hidden = !text;
 }
 
+// One request for part of the open scan. Empty filters are left out.
+function get(what, params = {}) {
+  const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== "" && value !== undefined && value !== null));
+  return api(`/api/scans/${scan.id}/${what}?${query}`);
+}
+
 async function open(id) {
   scan = await api(`/api/scans/${id}`);
   names = Object.fromEntries(scan.accounts.map((a) => [a.id, a.name]));
-  for (const a of scan.assets) a.haystack = [a.id, a.arn, a.name, a.type, a.service, a.account, names[a.account], JSON.stringify(a.tags), JSON.stringify(a.details)].join(" ").toLowerCase();
-  for (const f of scan.findings) f.haystack = [f.title, f.detail, f.asset, f.asset_name, f.account, names[f.account]].join(" ").toLowerCase();
-  if (scan.status === "failed") banner(`This scan failed. ${scan.message}`);
-  else if (scan.status === "cancelled") banner("This scan was stopped early, so the results are incomplete.");
-  else if (!setup.demo) banner("");
+  if (!setup.demo) banner("");
+  showState();
   filters = { ...TAB_FILTERS, account: "" };
+  accountResult = "";
+  accountsShown = matrixRows = 50;
   $("results").hidden = false;
   show(tab);
 }
 
+// --- How complete the scan is --------------------------------------------------------------------
+// A scan that missed accounts must not read as a clean result, so this is shown with every view.
+
+const RESULTS = {
+  complete: ["Fully scanned", "Every check gave an answer."],
+  partial: ["Partly scanned", "Some checks gave no answer. Gaps lists them."],
+  denied: ["Access denied", "The role could not be used in this account."],
+  failed: ["Failed", "The scan of this account ended with an error."],
+  stopped: ["Stopped part way", "The scan was stopped before this account finished."],
+  inactive: ["Suspended or closed", "AWS does not let anyone scan this account."],
+  waiting: ["Not scanned yet", "The scan ended before it reached this account."],
+};
+const resultOf = (account) => (account.status === "scanning" ? "waiting" : account.result || "waiting");
+const AGAIN = ["partial", "denied", "failed", "stopped", "waiting"]; // results that another run can improve
+const left = () => scan.accounts.filter((a) => a.status !== "done" && a.result !== "inactive").length;
+
+// The external ID of an organization scan is never saved, so carrying on asks for it again. Scans of earlier
+// versions do not say whether they used one, so for those it is asked for but not needed.
+function externalField() {
+  const used = scan.options.external_id;
+  if (used === false || (used === undefined && !scan.options.organization)) return null;
+  const label = used ? "External ID" : "External ID, if the role needs one";
+  return h("input", { class: "external-id", placeholder: label, "aria-label": label, autocomplete: "off" });
+}
+
+let runNote = ""; // what to say once about the run that has just ended
+
+function showState() {
+  const whole = scan.integrity, parts = [];
+  if (runNote) parts.push(h("span", {}, runNote, " "));
+  runNote = "";
+  const reasons = {
+    failed: `This scan failed. ${scan.message}`, cancelled: "This scan was stopped early.", paused: scan.message, interrupted: scan.message,
+    running: "Another AWS Enum window or terminal is running this scan. These are the accounts it has finished so far. Choose the scan again to see more.",
+  };
+  if (reasons[scan.status]) parts.push(h("span", {}, reasons[scan.status], " "));
+  if (scan.accounts.length && whole.status !== "complete") {
+    parts.push(h("span", {}, h("strong", {}, "Incomplete scan: "),
+      `${whole.complete.toLocaleString()} of ${count(whole.active, "account")} fully scanned (${whole.percent}%). Results cover only what was read. `,
+      h("button", { class: "link", onclick: () => show("Gaps") }, "See what is missing")));
+  }
+  if (scan.resumable) {
+    const external = externalField();
+    const button = h("button", { class: "primary", onclick: () => resume(button, external) }, scan.status === "done" || scan.status === "failed" ? `Scan the ${count(left(), "account")} left` : `Resume (${count(left(), "account")} left)`);
+    parts.push(h("span", { class: "state-actions" }, scan.status === "paused" && h("button", { onclick: openCredentials }, "Sign in again"), external, button));
+  }
+  $("scan-state").replaceChildren(...parts);
+  $("scan-state").hidden = !parts.length;
+}
+
+// Carries on the open scan. With results, scans the accounts that have one of those results again.
+async function resume(button, external, results = []) {
+  if (connection === null) return openCredentials();
+  button.disabled = true;
+  try {
+    watch(await api(`/api/scans/${scan.id}/resume`, { external_id: external ? external.value : "", results }));
+  } catch (error) {
+    banner(error.message);
+    button.disabled = false;
+  }
+}
+
+function integrityPanel() {
+  const whole = scan.integrity;
+  // A scan that another copy of AWS Enum is still running has not ended, so its waiting accounts read differently.
+  const meant = (name, meaning) => (name === "waiting" && scan.status === "running" ? "The scan has not reached this account yet." : meaning);
+  const rows = Object.entries(RESULTS).filter(([name]) => whole[name] > 0 || name === "complete").map(([name, [label, meaning]]) => h("tr", {},
+    h("td", {}, whole[name] ? h("button", { class: "link", onclick: () => { accountResult = name; show("Gaps"); } }, label) : label), h("td", { class: "number" }, whole[name].toLocaleString()), h("td", { class: "muted" }, meant(name, meaning))));
+  return h("section", { class: `integrity ${whole.status}` },
+    h("h2", {}, "How complete this scan is", h("span", { class: `verdict ${whole.status}` }, whole.status === "complete" ? "Complete" : "Incomplete")),
+    h("p", {}, h("b", {}, `${whole.percent}%`), ` of accounts fully scanned: ${whole.complete.toLocaleString()} of ${whole.active.toLocaleString()}`,
+      whole.inactive ? `, leaving out ${count(whole.inactive, "suspended or closed account")}.` : "."),
+    scan.accounts.length > 1 && h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["Result", "Accounts", "What it means"].map((x) => h("th", {}, x)))), h("tbody", {}, rows))),
+    whole.status !== "complete" && h("p", { class: "hint" }, "Findings and counts cover only what was read, so an incomplete scan is not a clean result. Regions and services that an organization policy closes are listed under Gaps and do not count against an account."));
+}
+
+// --- Progress ------------------------------------------------------------------------------------
+
 function watch(progress) {
   $("results").hidden = true;
   $("empty").hidden = true;
+  $("scan-state").hidden = true;
   $("progress").hidden = false;
+  document.querySelector(".scan-picker").hidden = true; // it comes back with the result, and would name another scan until then
   clearTimeout(poll);
-  const current = progress.accounts.find((a) => a.status === "scanning");
-  const finished = progress.accounts.filter((a) => a.status === "done" || a.status === "failed").length;
-  $("progress-title").textContent = current ? `Scanning ${current.name || current.id}` : "Starting";
-  $("progress-detail").textContent = `Account ${Math.min(finished + 1, progress.accounts.length || 1)} of ${progress.accounts.length || 1}. ${count(progress.counts.assets, "asset")} found so far.`;
-  const share = progress.tasks_total ? progress.tasks_done / progress.tasks_total : 0;
-  // The task counts cover the current account, so each account is an equal share of the bar.
-  const overall = (finished + (current ? share : 0)) / (progress.accounts.length || 1);
+  const all = progress.accounts;
+  const active = all.filter((a) => a.status === "scanning");
+  // The numbers are about the accounts that this run scans. Carrying on, or scanning some accounts again,
+  // leaves the other accounts as they are, and a closed account is never scanned.
+  const run = progress.run, total = run.accounts || 1;
+  const queued = Math.max(0, total - active.length - run.finished);
+  const share = (a) => (a.tasks_total ? a.tasks_done / a.tasks_total : 0);
+  $("progress-title").textContent = !active.length ? "Starting" : active.length === 1 ? `Scanning ${active[0].name || active[0].id}` : `Scanning ${active.length} accounts at once`;
+  $("progress-detail").textContent = all.length <= 1 || !run.accounts
+    ? `${count(progress.counts.assets, "asset")} ${all.length <= 1 ? "found" : "saved"} so far.`
+    : `${run.finished.toLocaleString()} of ${count(total, "account")} finished${run.failed ? `, ${run.failed.toLocaleString()} without a result` : ""}. ${queued.toLocaleString()} waiting. ${count(progress.counts.assets, "asset")} saved so far.`;
+  const overall = (run.finished + active.reduce((sum, a) => sum + share(a), 0)) / total;
   $("progress-bar").style.width = `${Math.max(2, overall * 100)}%`;
+  $("progress-accounts").replaceChildren(...(all.length > 1 ? active.map((a) => {
+    const bar = h("div", {});
+    bar.style.width = `${Math.max(2, share(a) * 100)}%`;
+    return h("li", {}, h("span", {}, a.name || a.id), h("div", { class: "track" }, bar), h("span", { class: "muted" }, a.tasks_total ? `${a.tasks_done} of ${a.tasks_total}` : "starting"));
+  }) : []));
   $("stop-scan").onclick = () => api(`/api/scans/${progress.id}/stop`, {});
   poll = setTimeout(async () => {
     try {
       const next = await api(`/api/scans/${progress.id}/progress`);
       if (next.status === "running") return watch(next);
       $("progress").hidden = true;
-      await new Promise((done) => setTimeout(done, 300)); // the result is written just after the scan ends
+      // A run can end badly and leave the scan as finished as it was. Then the scan's own state does not say so.
+      runNote = next.outcome !== next.status ? next.note : "";
       await refreshScans(progress.id);
     } catch (error) {
       $("progress").hidden = true;
+      document.querySelector(".scan-picker").hidden = !$("scan-select").options.length;
       banner(error.message);
     }
   }, 1000);
@@ -136,24 +239,17 @@ function watch(progress) {
 
 // --- Filters -------------------------------------------------------------------------------------
 
-function matches(row, search = filters.text) {
-  return (!filters.account || row.account === filters.account)
-    && (!filters.region || row.region === filters.region)
-    && (!search || search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => (row.haystack || JSON.stringify(row).toLowerCase()).includes(word)));
-}
-// A deleted instance is not counted, but a search still finds it.
-const gone = (a) => a.type === "instance" && ["terminated", "deleted"].includes(a.state);
-const assets = () => scan.assets.filter((a) => matches(a) && (filters.gone ? gone(a) : filters.text.trim() || !gone(a)) && (!filters.type || a.type === filters.type) && (!filters.category || category(a) === filters.category) && (!filters.public || exposed(a) === filters.public));
 // Reachable from the internet, or open to everyone. The scan saves null when it could not tell.
 const exposed = (a) => (a.public === null ? "unknown" : a.public ? "yes" : "no");
 const FACING = { yes: "Internet-facing", unknown: "Could not tell" };
 const URGENT = ["critical", "high"];
 const SEVERITY_CHOICES = { urgent: "Critical and high", ...Object.fromEntries(SEVERITIES.map((level) => [level, title(level)])) };
-const severityMatches = (f) => !filters.severity || (filters.severity === "urgent" ? URGENT.includes(f.severity) : f.severity === filters.severity);
-const findings = (...categories) => scan.findings.filter((f) => categories.includes(f.category) && matches(f) && severityMatches(f));
 // The Exposure tab leaves out visibility findings, which have their own tab, unless they are asked for.
 const AREA_CHOICES = { all: "All areas", ...AREAS };
 const areasShown = () => (filters.area === "all" ? Object.keys(AREAS) : filters.area ? [filters.area] : ["exposure", "identity"]);
+// The filters of the open tab, as the server takes them.
+const place = () => ({ account: filters.account, region: filters.region });
+const findingFilters = (areas) => ({ ...place(), text: filters.text, severity: filters.severity, areas: areas.join(",") });
 
 function picker(key, label, values, text = (v) => v) {
   return h("select", { "aria-label": label, onchange: (e) => { filters[key] = e.target.value; render(); } },
@@ -161,8 +257,8 @@ function picker(key, label, values, text = (v) => v) {
     values.map((v) => h("option", { value: v, selected: filters[key] === v }, text(v))));
 }
 
+let typing;
 function drawFilters() {
-  const unique = (rows, key) => [...new Set(rows.map((r) => r[key]))].filter(Boolean).sort();
   const parts = [];
   if (tab === "Overview") {
     parts.push(viewPicker());
@@ -170,12 +266,13 @@ function drawFilters() {
     parts.push(h("input", {
       type: "search", value: filters.text, "aria-label": "Search",
       placeholder: tab === "Assets" ? "Search by name, IP, ARN, access key, tag…" : "Search",
-      oninput: (e) => { filters.text = e.target.value; render(); },
+      // Each search is a request, so wait until the typing pauses.
+      oninput: (e) => { filters.text = e.target.value; clearTimeout(typing); typing = setTimeout(render, 250); },
     }));
   }
   if (scan.accounts.length > 1) parts.push(picker("account", "All accounts", scan.accounts.map((a) => a.id), accountName));
   if (tab === "Assets") {
-    parts.push(picker("region", "All regions", unique(scan.assets, "region")), picker("category", "All categories", CATEGORIES), picker("type", "All types", unique(scan.assets, "type"), title));
+    parts.push(picker("region", "All regions", scan.regions), picker("category", "All categories", CATEGORIES), picker("type", "All types", scan.types, title));
     parts.push(picker("public", "Internet-facing or not", Object.keys(FACING), (v) => FACING[v]));
   }
   if (tab === "Exposure") {
@@ -184,6 +281,7 @@ function drawFilters() {
   }
   const file = { Assets: "assets", Exposure: "findings", Visibility: "checks", Gaps: "gaps" }[tab];
   if (file) parts.push(h("a", { href: `/api/scans/${scan.id}/${file}.csv`, download: "" }, `Export all ${file === "checks" ? "log sources" : file} (CSV)`));
+  if (tab === "Gaps") parts.push(h("a", { href: `/api/scans/${scan.id}/export.json`, download: "" }, "Export the whole scan (JSON)"));
   $("filters").replaceChildren(...parts);
 }
 
@@ -199,119 +297,140 @@ function show(name, changes = {}) {
   render();
 }
 
-function render(keepPage = false) {
-  if (!keepPage) shown = PAGE;
-  $("view").replaceChildren(...{ Overview: overview, Assets: assetTable, Exposure: exposure, Visibility: visibility, Gaps: gaps }[tab]().filter(Boolean));
+// Rows already fetched for the list on screen, so that "Show more" adds a page and does not start again.
+// render() starts the list again, render("more") adds its next page, and render("keep") redraws what is there.
+let listed = { rows: [] }, drawing = 0, mode = false;
+
+async function render(more = false) {
+  const mine = ++drawing;
+  mode = more;
+  if (!more) listed = { rows: [] };
+  try {
+    const parts = await { Overview: overview, Assets: assetTable, Exposure: exposure, Visibility: visibility, Gaps: gaps }[tab]();
+    if (mine === drawing) $("view").replaceChildren(...parts.flat().filter(Boolean)); // a newer request has not overtaken this one
+  } catch (error) {
+    if (mine === drawing) banner(error.message);
+  }
+}
+
+// Fetches the next page of a list and keeps what was already shown.
+async function nextPage(what, params) {
+  if (mode === "keep" && listed.total !== undefined) return listed;
+  const found = await get(what, { ...params, offset: listed.rows.length, limit: PAGE });
+  listed = { ...found, rows: [...listed.rows, ...found.rows] };
+  return listed;
 }
 
 function table(headings, rows, more = 0) {
   if (!rows.length) return h("p", { class: "muted" }, "Nothing matches.");
   return h("div", { class: "table-wrap" }, h("table", {},
     h("thead", {}, h("tr", {}, headings.map((x) => h("th", {}, x)))),
-    h("tbody", {}, rows)), more > 0 && h("div", { class: "actions" }, h("button", { onclick: () => { shown += PAGE; render(true); } }, `Show more (${more.toLocaleString()} left)`)));
+    h("tbody", {}, rows)), more > 0 && h("div", { class: "actions" }, h("button", { onclick: () => render("more") }, `Show more (${more.toLocaleString()} left)`)));
 }
 
-function assetTable() {
-  const list = assets();
+const assetLink = (a) => h("button", { class: "link", onclick: () => details(a.key) }, a.name);
+
+async function assetTable() {
+  const found = await nextPage("assets", { ...place(), text: filters.text, type: filters.type, category: filters.category, public: filters.public, gone: filters.gone });
   const cells = (a) => h("tr", {},
-    h("td", {}, h("button", { class: "link", onclick: () => details(a) }, a.name), a.name !== a.id && h("div", { class: "muted" }, a.id)),
+    h("td", {}, assetLink(a), a.name !== a.id && h("div", { class: "muted" }, a.id)),
     h("td", {}, title(a.type)),
     h("td", {}, names[a.account] || a.account),
     h("td", { class: "fixed" }, a.region),
     h("td", {}, a.state),
     h("td", { class: "fixed" }, { yes: "Yes", unknown: "Unknown", no: "" }[exposed(a)]));
-  const deleted = list.filter(gone).length;
-  const hidden = filters.gone || filters.text.trim() ? 0 : scan.assets.filter((a) => matches(a) && gone(a)).length;
   const toggle = (value, text) => h("button", { class: "link", onclick: () => show("Assets", { text: "", type: "", category: "", public: "", gone: value }) }, text);
-  return [h("p", { class: "muted" }, count(list.length - deleted, "asset"),
-    deleted > 0 && ` and ${count(deleted, "deleted instance")}`, ". ",
-    hidden > 0 && [`${count(hidden, "deleted instance")} not counted. `, toggle("yes", "Show")], filters.gone && toggle("", "Show all assets")),
-    table(["Name", "Type", "Account", "Region", "State", "Internet-facing"], list.slice(0, shown).map(cells), list.length - shown)];
+  return [h("p", { class: "muted" }, count(found.total - found.deleted, "asset"),
+    found.deleted > 0 && ` and ${count(found.deleted, "deleted instance")}`, ". ",
+    found.hidden > 0 && [`${count(found.hidden, "deleted instance")} not counted. `, toggle("yes", "Show")], filters.gone && toggle("", "Show all assets")),
+    table(["Name", "Type", "Account", "Region", "State", "Internet-facing"], found.rows.map(cells), found.total - found.rows.length)];
 }
 
-function group(list) {
-  const groups = new Map();
-  for (const f of list) {
-    const key = `${f.severity} ${f.title}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(f);
-  }
-  return [...groups.values()].map((rows) => [rows[0], rows]);
-}
-
-function findingList(list) {
-  return group(list).map(([first, rows]) => {
-    const sameDetail = rows.every((f) => f.detail === first.detail);
+// One line for each severity and title. Its rows are fetched when it is opened.
+function findingList(groups, params) {
+  return groups.map((first) => {
     const body = h("div", { class: "body" });
-    const fill = () => {
+    const fill = async () => {
       if (body.childElementCount) return;
-      body.append(
-        sameDetail ? h("p", {}, first.detail) : "",
-        h("p", {}, h("strong", {}, "What to do: "), first.next_step),
-        table(["Asset", "Account", "Region", ...(sameDetail ? [] : ["Detail"])], rows.slice(0, 500).map((f) => h("tr", {},
-          h("td", {}, f.asset ? h("button", { class: "link", onclick: () => details(scan.assets.find((a) => a.key === f.asset)) }, f.asset_name) : h("span", { class: "muted" }, "Whole account")),
-          h("td", {}, names[f.account] || f.account), h("td", { class: "fixed" }, f.region), !sameDetail && h("td", {}, f.detail)))),
-        rows.length > 500 ? h("p", { class: "hint" }, "Showing the first 500. The CSV export has all of them.") : "");
+      body.append(h("p", { class: "muted" }, "Loading…"));
+      try {
+        const found = await get("findings", { ...params, title: first.title, severity: first.severity, limit: 500 });
+        body.replaceChildren(
+          first.same_detail ? h("p", {}, first.detail) : "",
+          h("p", {}, h("strong", {}, "What to do: "), first.next_step),
+          table(["Asset", "Account", "Region", ...(first.same_detail ? [] : ["Detail"])], found.rows.map((f) => h("tr", {},
+            h("td", {}, f.asset ? h("button", { class: "link", onclick: () => details(f.asset) }, f.asset_name) : h("span", { class: "muted" }, "Whole account")),
+            h("td", {}, names[f.account] || f.account), h("td", { class: "fixed" }, f.region), !first.same_detail && h("td", {}, f.detail)))),
+          found.total > found.rows.length ? h("p", { class: "hint" }, `Showing the first ${found.rows.length} of ${found.total.toLocaleString()}. The CSV export has all of them.`) : "");
+      } catch (error) {
+        body.replaceChildren(h("p", { class: "muted" }, error.message));
+      }
     };
     return h("details", { class: "finding", ontoggle: fill },
-      h("summary", {}, severity(first.severity), h("strong", {}, first.title), h("span", { class: "muted" }, rows.length)), body);
+      h("summary", {}, severity(first.severity), h("strong", {}, first.title), h("span", { class: "muted" }, first.count.toLocaleString())), body);
   });
 }
 
-function exposure() {
-  const list = findings(...areasShown());
-  const unsure = scan.assets.filter((a) => matches(a, "") && exposed(a) === "unknown").length;
-  return [unsure > 0 && h("p", { class: "advice" }, `The scan could not tell whether ${count(unsure, "asset")} can be reached from outside, because something was not readable. `,
+async function exposure() {
+  const params = findingFilters(areasShown());
+  const found = await get("finding-groups", params);
+  return [found.unsure > 0 && h("p", { class: "advice" }, `The scan could not tell whether ${count(found.unsure, "asset")} can be reached from outside, because something was not readable. `,
       h("button", { class: "link", onclick: () => show("Assets", { public: "unknown" }) }, "Show them")),
-    h("p", { class: "muted" }, `${count(list.length, "finding")}. Network reach is worked out from public addresses, security groups, network ACLs and routes. Firewalls and VPC Block Public Access are not checked.`),
-    list.some((f) => f.category === "identity") && h("p", { class: "muted" }, ADMIN_LIMIT),
-    ...(list.length ? findingList(list) : [h("p", { class: "muted" }, "Nothing matches. Check Gaps before you treat this as a clean result.")])];
+    h("p", { class: "muted" }, `${count(found.total, "finding")}. Network reach is worked out from public addresses, security groups, network ACLs and routes. Firewalls and VPC Block Public Access are not checked.`),
+    found.identity && h("p", { class: "muted" }, ADMIN_LIMIT),
+    ...(found.groups.length ? findingList(found.groups, params) : [h("p", { class: "muted" }, scan.integrity.status === "complete" ? "Nothing matches. Check Gaps before you treat this as a clean result." : "Nothing matches, but this scan is incomplete, so this is not a clean result. Gaps shows what was not read.")])];
 }
 
-function visibility() {
-  const checks = scan.checks.filter((c) => matches(c, "")); // stays whole while the findings below are searched
+async function visibility() {
+  const params = findingFilters(["visibility"]);
+  const [found, related] = await Promise.all([nextPage("places", place()), get("finding-groups", params)]); // the matrix stays whole while the findings below are searched
   const reason = h("p", { "aria-live": "polite" }, "Select a cell to see the reason.");
-  const places = new Map();
-  for (const c of checks) {
-    const key = `${c.account} ${c.region}`;
-    if (!places.has(key)) places.set(key, {});
-    places.get(key)[c.source] = c;
-  }
-  const rows = [...places.entries()].sort().map(([key, row]) => {
-    const [account, region] = key.split(" ");
-    return h("tr", {}, h("td", {}, names[account] || account), h("td", { class: "fixed" }, region),
-      SOURCES.map((s) => {
-        const check = row[s] || { status: "unknown", note: "Not checked" };
-        const explain = () => { reason.textContent = `${s} in ${names[account] || account}, ${region}: ${check.note || MARKS[check.status][1]}`; };
-        return h("td", { class: "fixed" }, h("button", { class: "cell tag", title: check.note, onclick: explain }, mark(check.status), MARKS[check.status][1]));
-      }));
-  });
+  const rows = found.rows.map(({ account, region, checks }) => h("tr", {}, h("td", {}, names[account] || account), h("td", { class: "fixed" }, region),
+    SOURCES.map((s) => {
+      const check = checks[s] || { status: "unknown", note: "Not checked" };
+      const explain = () => { reason.textContent = `${s} in ${names[account] || account}, ${region}: ${check.note || MARKS[check.status][1]}`; };
+      return h("td", { class: "fixed" }, h("button", { class: "cell tag", title: check.note, onclick: explain }, mark(check.status), MARKS[check.status][1]));
+    })));
   return [h("p", { class: "muted" }, "What a responder would have to work with in each region."),
-    table(["Account", "Region", ...SOURCES], rows), reason, ...findingList(findings("visibility"))];
+    table(["Account", "Region", ...SOURCES], rows, found.total - found.rows.length), reason, ...findingList(related.groups, params)];
 }
 
 // Why the list of gaps is empty. Only a finished scan with no gaps means that every check ran.
-function noGaps(accounts) {
-  const hidden = scan.gaps.filter((row) => matches(row, "")).length;
+function noGaps(accounts, hidden) {
   if (hidden) return `Nothing matches. Clear the search to see ${count(hidden, "gap")}.`;
   if (scan.status !== "done" || accounts.some((a) => a.status !== "done")) return "No gaps were recorded, but not everything was scanned, so there can be others.";
   return filters.account ? "Every check ran in this account." : "Every check ran.";
 }
 
-function gaps() {
-  const accounts = scan.accounts.filter((a) => !filters.account || a.id === filters.account);
-  const list = scan.gaps.filter((row) => matches(row));
+let accountResult = "", accountsShown = 50;
+async function gaps() {
+  const found = await nextPage("gaps", { ...place(), text: filters.text });
+  const inScope = scan.accounts.filter((a) => !filters.account || a.id === filters.account);
+  // Accounts that need attention come first.
+  const order = ["denied", "failed", "stopped", "waiting", "partial", "inactive", "complete"];
+  const accounts = inScope.filter((a) => !accountResult || resultOf(a) === accountResult)
+    .sort((a, b) => order.indexOf(resultOf(a)) - order.indexOf(resultOf(b)));
   const reasons = { denied: "Access denied", unreachable: "No answer", "not set up": "Not set up", error: "Error" };
-  const states = { done: "Scanned", failed: "Not scanned", pending: "Not scanned", scanning: "Not finished" };
   const notices = scan.notices || []; // scans saved by earlier versions have none
+  // An account that was not fully scanned can be scanned again by itself, for example once its role is fixed.
+  const again = AGAIN.includes(accountResult) && accounts.length > 0 && scan.status !== "running" && (() => {
+    const external = externalField();
+    const button = h("button", { onclick: () => resume(button, external, [accountResult]) }, `Scan ${accounts.length === 1 ? "this account" : `these ${accounts.length.toLocaleString()} accounts`} again`);
+    return [external, button];
+  })();
+  const choose = h("select", { "aria-label": "Result", onchange: (e) => { accountResult = e.target.value; accountsShown = 50; render("keep"); } },
+    h("option", { value: "" }, "Every result"), Object.entries(RESULTS).filter(([name]) => scan.integrity[name]).map(([name, [label]]) => h("option", { value: name, selected: name === accountResult }, `${label} (${scan.integrity[name].toLocaleString()})`)));
   return [
+    integrityPanel(),
     ...(notices.length ? [h("h2", {}, "How this scan was run"), ...notices.map((text) => h("p", { class: "advice" }, text))] : []),
     h("h2", {}, "Accounts"),
-    table(["Account", "Result", "Regions", "Note"], accounts.map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, states[a.status]), h("td", {}, a.regions.length), h("td", {}, a.message || (a.blocked?.length ? `${count(a.blocked.length, "more region")} closed to this account` : ""))))),
+    scan.accounts.length > 1 && !filters.account && h("p", { class: "account-tools" }, choose, again, h("a", { href: `/api/scans/${scan.id}/accounts.csv`, download: "" }, "Export accounts (CSV)")),
+    table(["Account", "Result", "Regions", "Note"], accounts.slice(0, accountsShown).map((a) => h("tr", {}, h("td", {}, accountName(a.id)), h("td", {}, RESULTS[resultOf(a)][0]), h("td", {}, a.regions.length), h("td", {}, a.message || (a.blocked?.length ? `${count(a.blocked.length, "more region")} closed to this account` : ""))))),
+    accounts.length > accountsShown && h("div", { class: "actions" }, h("button", { onclick: () => { accountsShown += 200; render("keep"); } }, `Show more accounts (${(accounts.length - accountsShown).toLocaleString()} left)`)),
     h("h2", {}, "What the scan could not see"),
-    list.length ? table(["What", "Account", "Region", "Why", "Times", "AWS said"], list.map((g) => h("tr", {},
-      h("td", {}, g.what), h("td", {}, names[g.account] || g.account), h("td", { class: "fixed" }, g.region), h("td", { class: "fixed" }, reasons[g.reason]), h("td", {}, g.count), h("td", { class: "muted" }, g.message))))
-      : h("p", { class: "muted" }, noGaps(accounts)),
+    found.rows.length ? table(["What", "Account", "Region", "Why", "Times", "AWS said"], found.rows.map((g) => h("tr", {},
+      h("td", {}, g.what), h("td", {}, names[g.account] || g.account), h("td", { class: "fixed" }, g.region), h("td", { class: "fixed" }, reasons[g.reason]), h("td", {}, g.count), h("td", { class: "muted" }, g.message))), found.total - found.rows.length)
+      : h("p", { class: "muted" }, noGaps(inScope, found.without_search)),
     h("p", { class: "hint" }, "In services this tool does not list one by one, it finds resources that are tagged, and untagged ones where AWS Resource Explorer is set up."),
   ];
 }
@@ -325,17 +444,13 @@ function ports(rule) {
   return `${name} ${from === to ? from : `${from}-${to}`}`;
 }
 
-// The inbound rules of a security group, or of every group that an asset uses.
-function inboundRules(asset) {
-  const find = (id) => scan.assets.find((a) => a.type === "security group" && a.id === id);
+// The inbound rules of a security group, or of every group that an asset uses. The server sends those groups.
+function inboundRules({ asset, group_ids: ids, groups, group_names: known }) {
   const own = asset.type === "security group";
-  // An instance names the groups of its main network interface only, so add those of its other ones.
-  const users = [asset, ...scan.assets.filter((a) => a.type === "network interface" && a.details.attached_to === asset.id)];
-  const ids = own ? [asset.id] : [...new Set(users.flatMap((a) => a.details.security_groups || []))];
   if (!ids.length) return [];
   const label = (id, short = false) => {
-    const found = find(id);
-    return found ? h("button", { class: "link", onclick: () => details(found) }, found.name === id || short ? found.name : `${found.name} (${id})`) : id;
+    const found = known[id];
+    return found ? h("button", { class: "link", onclick: () => details(found.key) }, found.name === id || short ? found.name : `${found.name} (${id})`) : id;
   };
   const source = (rule) => {
     if (["0.0.0.0/0", "::/0"].includes(rule.source)) return h("strong", {}, `Anywhere (${rule.source})`);
@@ -345,8 +460,8 @@ function inboundRules(asset) {
   };
   const rows = [], problems = [];
   for (const id of ids) {
-    const rules = find(id)?.details.inbound_rules;
-    if (!find(id)) problems.push(`The rules of ${id} could not be read.`);
+    const rules = groups[id]?.details.inbound_rules;
+    if (!groups[id]) problems.push(`The rules of ${id} could not be read.`);
     else if (!rules) problems.push("This scan was made by an earlier version, which did not keep these rules. Run a new scan to see them.");
     else if (!rules.length) problems.push(own ? "No inbound rules, so this group lets nothing in." : `${id} has no inbound rules.`);
     for (const rule of rules || []) rows.push(h("tr", {}, h("td", { class: "fixed" }, ports(rule)), h("td", {}, source(rule)), h("td", {}, rule.description), !own && h("td", {}, label(id, true))));
@@ -356,15 +471,21 @@ function inboundRules(asset) {
     rows.length > 0 && table(["Ports", "Source", "Description", ...(own ? [] : ["Group"])], rows)].filter(Boolean);
 }
 
-function details(asset) {
+async function details(key) {
+  let found;
+  try {
+    found = await get("asset", { key });
+  } catch (error) {
+    return banner(error.message);
+  }
+  const asset = found.asset;
   const value = (v) => (Array.isArray(v) ? v.map((x) => (typeof x === "object" ? JSON.stringify(x) : x)).join(", ") : v === true ? "yes" : v === false ? "no" : typeof v === "object" ? JSON.stringify(v) : String(v));
   const facts = (entries) => h("dl", { class: "facts" }, entries.filter(([, v]) => v !== "" && v !== undefined).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, value(v))]));
   const tags = Object.entries(asset.tags);
-  const related = scan.findings.filter((f) => f.asset === asset.key);
   openDrawer(asset.name,
     facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", asset.type === "security group" ? "" : exposed(asset)]]),
-    ...(related.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, related.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)))))] : []),
-    ...inboundRules(asset),
+    ...(found.findings.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, found.findings.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)))))] : []),
+    ...inboundRules(found),
     h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules").map(([k, v]) => [title(k), v])),
     "administrator" in asset.details && h("p", { class: "hint" }, ADMIN_LIMIT),
     h("h2", {}, "Tags"), tags.length ? facts(tags) : h("p", { class: "muted" }, "No tags."));
@@ -678,6 +799,7 @@ $("scan-form").onsubmit = async (event) => {
       organization,
       role: organization ? form.role.value : "", external_id: organization ? form.external_id.value : "",
       regions: form.regions.value.split(/[\s,]+/).filter(Boolean),
+      accounts_at_once: organization ? form.accounts_at_once.value : "",
     });
     $("scan-dialog").close();
     watch(progress);

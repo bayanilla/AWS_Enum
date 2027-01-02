@@ -66,11 +66,8 @@ def test_scan_from_start_to_export(client, tmp_path):
         time.sleep(0.1)
     assert client.get(f"/api/scans/{scan_id}").json["status"] == "done"
     assert "example-org-trail" in client.get(f"/api/scans/{scan_id}/assets.csv").text
-    path = tmp_path / "scans" / f"{scan_id}.json"
-    while not path.exists():
-        assert time.time() < deadline
-        time.sleep(0.05)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    files = list((tmp_path / "scans").iterdir())
+    assert files and all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files)
 
 
 def test_bad_requests_get_a_message(client):

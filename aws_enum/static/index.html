@@ -29,10 +29,12 @@
 </div>
 
 <div id="banner" class="banner" hidden></div>
-<section id="progress" class="progress" hidden aria-live="polite">
-  <div class="progress-text"><strong id="progress-title"></strong> <span id="progress-detail"></span></div>
+<div id="scan-state" class="banner state" hidden></div>
+<section id="progress" class="progress" hidden>
+  <div class="progress-text" aria-live="polite"><strong id="progress-title"></strong> <span id="progress-detail"></span></div>
   <div class="track"><div id="progress-bar"></div></div>
   <button id="stop-scan">Stop</button>
+  <ul id="progress-accounts" class="progress-accounts"></ul>
 </section>
 
 <div id="results" hidden>
@@ -61,6 +63,7 @@
     <div id="org-fields" hidden>
       <label>Role to use in each member account <input name="role" placeholder="SecurityAudit" autocomplete="off"></label>
       <label>External ID, if the role needs one <input name="external_id" autocomplete="off"></label>
+      <label>Accounts to scan at the same time <input name="accounts_at_once" type="number" min="1" max="25" value="5"></label>
       <p class="hint">Sign in to a delegated administrator account, such as your security account. AWS recommends keeping the management account for tasks that need it. Accounts without this role are listed as gaps.</p>
     </div>
     <label>Regions <input name="regions" list="region-list" placeholder="All enabled regions" autocomplete="off"></label>
@@ -212,6 +215,7 @@
       <li>Click <b>New scan</b> at the top right.</li>
       <li>Check that the account shown is the one you mean.</li>
       <li>Choose <b>This account only</b>. For a whole organization, choose <b>Every account in the organization</b> and enter the name of a role that exists in each account.</li>
+      <li>An organization is scanned several accounts at a time, and each account is saved when it finishes. If the scan is interrupted, or your sign-in runs out, open it again and click <b>Resume</b>. Finished accounts are not scanned again.</li>
       <li>Leave <b>Regions</b> empty to scan every enabled region, or list a few for a faster scan.</li>
       <li>Click <b>Start scan</b>. The bar at the top shows progress, and <b>Stop</b> ends the scan early.</li>
     </ol>
@@ -225,7 +229,7 @@
       <li><b>Exposure</b> lists what the internet or outside accounts can reach, and risky identities. Click a finding to see why it matters.</li>
       <li><b>Visibility</b> shows which logs and detection tools are on in each account and region.</li>
       <li><b>Assets</b> lists everything found. Search by name, address, tag or ID, and click a name for its details. A security group, and anything that uses one, also shows its inbound rules.</li>
-      <li><b>Gaps</b> lists what the scan could not read. Check it before you rely on a clean result.</li>
+      <li><b>Gaps</b> lists what the scan could not read, and says how complete the scan is. Check it before you rely on a clean result. A scan that did not fully cover every account is marked <b>Incomplete</b> above the tabs. To scan some accounts again, such as the ones that denied access, choose their result above the list of accounts and click <b>Scan these accounts again</b>.</li>
     </ol>
     <p>To open an earlier scan, use the <b>Scan</b> list at the top left.</p>
   </details>

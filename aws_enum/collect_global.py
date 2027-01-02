@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from . import policy
@@ -262,13 +261,10 @@ def buckets(ctx: Context):
         absent=("NoSuchPublicAccessBlockConfiguration",),
     )
     account_block = (block or {}).get("PublicAccessBlockConfiguration", {})
-    clients = {}
-    with ThreadPoolExecutor(8) as pool:
-        where = pool.map(lambda b: _bucket_region(ctx, client, b), found)
-        located = list(zip(found, where, strict=True))
-        for region in {r for _, r in located}:
-            clients[region] = ctx.client("s3", region)
-        list(pool.map(lambda item: _bucket(ctx, clients[item[1]], *item, account_block, ok), located))
+    where = ctx.together(lambda b: _bucket_region(ctx, client, b), found)
+    located = list(zip(found, where, strict=True))
+    clients = {region: ctx.client("s3", region) for region in {r for _, r in located}}
+    ctx.together(lambda item: _bucket(ctx, clients[item[1]], *item, account_block, ok), located)
 
 
 def _bucket_region(ctx: Context, client, bucket: dict) -> str:
@@ -281,7 +277,7 @@ def _bucket_region(ctx: Context, client, bucket: dict) -> str:
 
 
 def _bucket(ctx: Context, s3, bucket: dict, region: str, account_block: dict, account_block_known: bool):
-    if ctx.scan.cancelled.is_set():
+    if ctx.scan.halted:
         return
     name = bucket["Name"]
 
