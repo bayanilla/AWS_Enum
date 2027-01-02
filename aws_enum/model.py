@@ -30,6 +30,11 @@ class Asset:
     details: dict = field(default_factory=dict)
 
     @property
+    def gone(self) -> bool:
+        """A deleted instance. It stays in the results, so that its ID can be looked up, but is not counted."""
+        return self.type == "instance" and self.state in ("terminated", "deleted")
+
+    @property
     def key(self) -> str:
         return self.arn or f"{self.account}/{self.region}/{self.service}/{self.type}/{self.id}"
 
@@ -138,7 +143,7 @@ class Scan:
                 "tasks_done": self.tasks_done,
                 "tasks_total": self.tasks_total,
                 "counts": {
-                    "assets": len(self.assets),
+                    "assets": sum(not a.gone for a in self.assets.values()),
                     "findings": len(self.findings),
                     "gaps": len(self.gaps),
                 },

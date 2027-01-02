@@ -22,7 +22,7 @@ const ADMIN_LIMIT = "“Administrator” means that a policy grants full access.
 const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
 let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
-const TAB_FILTERS = { text: "", region: "", type: "", category: "", severity: "", area: "", public: "" }; // cleared on a change of tab
+const TAB_FILTERS = { text: "", region: "", type: "", category: "", severity: "", area: "", public: "", gone: "" }; // cleared on a change of tab
 let filters = { ...TAB_FILTERS, account: "" };
 
 async function api(path, body) {
@@ -141,7 +141,9 @@ function matches(row, search = filters.text) {
     && (!filters.region || row.region === filters.region)
     && (!search || search.toLowerCase().split(/\s+/).filter(Boolean).every((word) => (row.haystack || JSON.stringify(row).toLowerCase()).includes(word)));
 }
-const assets = () => scan.assets.filter((a) => matches(a) && (!filters.type || a.type === filters.type) && (!filters.category || category(a) === filters.category) && (!filters.public || exposed(a) === filters.public));
+// A deleted instance is not counted, but a search still finds it.
+const gone = (a) => a.type === "instance" && ["terminated", "deleted"].includes(a.state);
+const assets = () => scan.assets.filter((a) => matches(a) && (filters.gone ? gone(a) : filters.text.trim() || !gone(a)) && (!filters.type || a.type === filters.type) && (!filters.category || category(a) === filters.category) && (!filters.public || exposed(a) === filters.public));
 // Reachable from the internet, or open to everyone. The scan saves null when it could not tell.
 const exposed = (a) => (a.public === null ? "unknown" : a.public ? "yes" : "no");
 const FACING = { yes: "Internet-facing", unknown: "Could not tell" };
@@ -218,7 +220,12 @@ function assetTable() {
     h("td", { class: "fixed" }, a.region),
     h("td", {}, a.state),
     h("td", { class: "fixed" }, { yes: "Yes", unknown: "Unknown", no: "" }[exposed(a)]));
-  return [h("p", { class: "muted" }, count(list.length, "asset")),
+  const deleted = list.filter(gone).length;
+  const hidden = filters.gone || filters.text.trim() ? 0 : scan.assets.filter((a) => matches(a) && gone(a)).length;
+  const toggle = (value, text) => h("button", { class: "link", onclick: () => show("Assets", { text: "", type: "", category: "", public: "", gone: value }) }, text);
+  return [h("p", { class: "muted" }, count(list.length - deleted, "asset"),
+    deleted > 0 && ` and ${count(deleted, "deleted instance")}`, ". ",
+    hidden > 0 && [`${count(hidden, "deleted instance")} not counted. `, toggle("yes", "Show")], filters.gone && toggle("", "Show all assets")),
     table(["Name", "Type", "Account", "Region", "State", "Internet-facing"], list.slice(0, shown).map(cells), list.length - shown)];
 }
 

@@ -524,3 +524,43 @@ def test_certificates_of_every_kind_are_asked_for():
     assert {"RSA_2048", "RSA_4096", "EC_prime256v1"} <= set(asked[0]["Includes"]["keyTypes"])
     assert "ACME" in asked[0]["CertificateKeyPairOrigins"]
     assert asked[1]["RootHierarchyTypes"]
+
+
+# 9. Deleted instances
+
+
+@pytest.mark.parametrize(
+    ("ec2_read", "answer", "state", "said"),
+    [
+        (True, {"Reservations": []}, "deleted", "Deleted."),
+        (
+            True,
+            {"Reservations": [{"Instances": [{"InstanceId": "i-9", "State": {"Name": "terminated"}}]}]},
+            "terminated",
+            "Deleted.",
+        ),
+        (
+            True,
+            {"Reservations": [{"Instances": [{"InstanceId": "i-9", "State": {"Name": "running"}}]}]},
+            "running",
+            "Started while the scan was running",
+        ),
+        (True, refused, "", "may have been deleted"),
+        (False, {"Reservations": []}, "", "may have been deleted"),
+    ],
+)
+def test_an_instance_that_only_has_tags(ec2_read, answer, state, said):
+    arn = f"arn:aws:ec2:{REGION}:{US}:instance/i-9"
+    tags = [{"Key": "Name", "Value": "old"}]
+    ctx = context(
+        get_resources={"ResourceTagMappingList": [{"ResourceARN": arn, "Tags": tags}]},
+        describe_instances=answer,
+    )
+    if ec2_read:
+        ctx.fact("instances_read", True)
+    regional.tagged_resources(ctx)
+    found = ctx.scan.assets[arn]
+    assert (found.state, found.name) == (state, "old") and said in found.details["source"]
+    gone = state in ("deleted", "terminated")
+    assert ctx.scan.progress()["counts"]["assets"] == (0 if gone else 1)
+    assert len(ctx.scan.to_dict()["assets"]) == 1  # it can still be looked up
