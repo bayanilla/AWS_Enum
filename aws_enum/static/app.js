@@ -20,7 +20,7 @@ const SEVERITIES = ["critical", "high", "medium", "low"];
 const PAGE = 200;
 const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
-let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
+let setup, scan, names = {}, flagged = new Map(), tab = "Overview", shown = PAGE, poll;
 let filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: "" };
 
 async function api(path, body) {
@@ -96,6 +96,8 @@ async function open(id) {
   names = Object.fromEntries(scan.accounts.map((a) => [a.id, a.name]));
   for (const a of scan.assets) a.haystack = [a.id, a.arn, a.name, a.type, a.service, a.account, names[a.account], JSON.stringify(a.tags), JSON.stringify(a.details)].join(" ").toLowerCase();
   for (const f of scan.findings) f.haystack = [f.title, f.detail, f.asset, f.asset_name, f.account, names[f.account]].join(" ").toLowerCase();
+  flagged = new Map();
+  for (const f of scan.findings) if (f.asset) flagged.set(f.asset, [...(flagged.get(f.asset) || []), f]);
   if (scan.status === "failed") banner(`This scan failed. ${scan.message}`);
   else if (scan.status === "cancelled") banner("This scan was stopped early, so the results are incomplete.");
   else if (!setup.demo) banner("");
@@ -201,7 +203,7 @@ function table(headings, rows, more = 0) {
 function assetTable() {
   const list = assets();
   const cells = (a) => h("tr", {},
-    h("td", {}, h("button", { class: "link", onclick: () => details(a) }, a.name), a.name !== a.id && h("div", { class: "muted" }, a.id)),
+    h("td", {}, h("button", { class: "link", onclick: () => details(a) }, a.name), flag(a), a.name !== a.id && h("div", { class: "muted" }, a.id)),
     h("td", {}, title(a.type)),
     h("td", {}, names[a.account] || a.account),
     h("td", { class: "fixed" }, a.region),
@@ -209,6 +211,16 @@ function assetTable() {
     h("td", { class: "fixed" }, { yes: "Yes", unknown: "Unknown", no: "" }[exposed(a)]));
   return [h("p", { class: "muted" }, count(list.length, "asset")),
     table(["Name", "Type", "Account", "Region", "State", "Internet-facing"], list.slice(0, shown).map(cells), list.length - shown)];
+}
+
+// A small badge beside the name: the worst severity among the asset's findings, and how many there are.
+function flag(asset) {
+  const list = flagged.get(asset.key);
+  if (!list) return null;
+  const worst = SEVERITIES.find((level) => list.some((f) => f.severity === level));
+  const label = `${count(list.length, "finding")}, worst ${worst}`;
+  return h("button", { class: "flag", title: `${label}:\n${list.map((f) => `${title(f.severity)}: ${f.title}`).join("\n")}`, "aria-label": label, onclick: () => details(asset) },
+    h("span", { class: `dot ${worst}` }), list.length);
 }
 
 function group(list) {

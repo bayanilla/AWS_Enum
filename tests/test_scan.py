@@ -65,6 +65,11 @@ def test_exposure(result):
     assert found(result, "Role trusts an outside account") == {"vendor-monitoring"}
     assert found(result, "Administrator signs in without MFA") == {"alex"}
     assert len(found(result, "EBS snapshot is public")) == 1
+    assert found(result, "User has full administrator access") == {"alex"}
+    assert found(result, "Custom policy allows every action on every resource") == {"full-access"}
+    assert found(result, "EBS volume is not encrypted")  # the simulator does not encrypt root disks either
+    assert len(found(result, "EBS snapshot is not encrypted")) == 1
+    assert not found(result, "Database is not encrypted")  # billing is encrypted
     public = {a["name"] for a in result["assets"] if a["public"] and a["type"] in ("instance", "database")}
     assert public == {"bastion-01", "web-01", "test-desktop"}
 
