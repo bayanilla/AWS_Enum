@@ -56,3 +56,5 @@ aws-enum resume
 Scans are saved in `~/.aws-enum/scans`, in one database file that only you can read. They describe your accounts in detail, so treat them as sensitive. `aws-enum delete SCAN-ID` removes one scan, and deleting the folder removes them all.
 
 The page is served to your computer only, and needs the key in the address that `aws-enum` prints. Credentials are never saved or added to a scan.
+
+The assistant's settings are in `~/.aws-enum/assistant.json`, without any API key, and its copy of AWS documentation is in `~/.aws-enum/docs`. With the local model, questions and answers stay on your computer and are not saved. [The assistant](ASSISTANT.md) says what a cloud model is sent, if you choose to connect one.
