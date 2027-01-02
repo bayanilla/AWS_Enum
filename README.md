@@ -108,17 +108,19 @@ Read-only is enforced in the tool as well. `aws_enum/permissions.py` lists every
 
 ## Ask the assistant
 
-The **Ask** tab answers questions about a scan in plain language, and **Explain with the assistant** on a finding says why it matters and what to do. Each answer is written from the scan records your question is about and from a copy of AWS documentation that comes with AWS Enum, and it cites both.
+**Explain with the assistant** on a finding says what the scan found, why it matters for that asset and what to do. It cites the scan records and the pages of AWS documentation it used, from a copy that comes with AWS Enum.
 
-[![Ask tab with an explanation of a public S3 bucket: why it matters, what to do, and the scan records and AWS documentation pages the answer cites](screenshots/assistant.png)](screenshots/assistant.png)
+[![Ask tab with the built-in explanation of an instance that is open to the internet: what the scan found, why it matters here, what to do, and its sources](screenshots/assistant-built-in.png)](screenshots/assistant-built-in.png)
 
-The model runs on your computer. Start it once, in the AWS Enum folder, with Docker:
+It works as soon as AWS Enum starts. The built-in assistant follows fixed rules and uses no AI model, so there is nothing to download, and nothing leaves your computer.
+
+A model is optional. It writes the explanations in its own words, and the **Ask** tab then answers questions about the scan in plain language. The model runs on your computer. Start it once, in the AWS Enum folder, with Docker:
 
 ```sh
 docker compose up -d
 ```
 
-The first run downloads about 8 GB and keeps about 5 GB of it. After that, neither the model nor the documentation needs the internet, and no question or scan record leaves your computer. On a Mac, [Ollama](https://ollama.com/download) without Docker answers faster. The assistant cannot call AWS or change anything.
+Then open the gear menu, select **Assistant** and choose **Model on this computer**. The first run downloads about 8 GB and keeps about 5 GB of it. After that, neither the model nor the documentation needs the internet, and no question or scan record leaves your computer. On a Mac, [Ollama](https://ollama.com/download) without Docker answers faster. The assistant cannot call AWS or change anything.
 
 If your organization allows it, you can connect Amazon Bedrock in your own account, the Anthropic API or the OpenAI API instead. This is off until you turn it on. Names and IDs are then replaced with placeholders before anything is sent, and `AWS_ENUM_CLOUD_AI=off` removes the choice. [The assistant](docs/ASSISTANT.md) explains every setup, what an answer is based on and what is sent.
 
@@ -139,7 +141,7 @@ To add your logo and a name before "AWS Enum", such as your company, open the ge
 | Scan hundreds of accounts, resume a scan, or deploy the role everywhere | [Large organizations](docs/LARGE_ORGANIZATIONS.md) |
 | Scan from the command line | [Scan without the page](docs/GETTING_STARTED.md#scan-without-the-page) |
 | Decide what I can conclude from a result | [Reading results](docs/READING_RESULTS.md) |
-| Ask questions about a scan, offline or with a cloud model | [The assistant](docs/ASSISTANT.md) |
+| Have findings explained, and ask questions about a scan with a model | [The assistant](docs/ASSISTANT.md) |
 | Contribute or maintain the project | [Development](DEVELOPMENT.md) |
 
 ## License

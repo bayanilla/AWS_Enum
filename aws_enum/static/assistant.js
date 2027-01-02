@@ -4,6 +4,9 @@
 // render, banner and details from app.js. Answers can repeat text from AWS accounts, so they are built as
 // text nodes.
 
+const EXPLAIN = "Explain this finding: why it matters, and what to do."; // assistant.py knows the same words
+const builtIn = () => assistant?.provider === "builtin"; // no model: findings are explained by fixed rules
+
 let assistant = null; // settings as the server describes them
 // The conversation about the open scan. `finding` is the one an Explain click chose, as the server names it.
 const newAsk = (scanId) => ({ scanId, finding: null, turns: [], busy: false, draft: "" });
@@ -27,10 +30,12 @@ function explain({ title, severity, asset }) {
   resetAsk();
   ask.finding = { title, severity, asset: asset || "" };
   show("Ask");
-  submitQuestion("Explain this finding: why it matters, and what to do.");
+  submitQuestion(EXPLAIN);
 }
 
 // --- Showing answers -----------------------------------------------------------------------------
+
+const citeButton = (id, onCite) => h("button", { class: "cite", title: "Show this source", onclick: () => onCite(id) }, id);
 
 // Bold, code and citation labels inside one line of model text.
 function inline(text, onCite) {
@@ -43,7 +48,7 @@ function inline(text, onCite) {
     const piece = match[0];
     if (piece.startsWith("**")) parts.push(h("strong", {}, piece.slice(2, -2)));
     else if (piece.startsWith("`")) parts.push(h("code", {}, piece.slice(1, -1)));
-    else for (const id of piece.match(/[SD]\d+/g)) parts.push(h("button", { class: "cite", title: "Show this source", onclick: () => onCite(id) }, id));
+    else for (const id of piece.match(/[SD]\d+/g)) parts.push(citeButton(id, onCite));
     last = match.index + piece.length;
   }
   parts.push(text.slice(last));
@@ -69,6 +74,20 @@ function formatted(text, onCite) {
   return h("div", { class: "answer-text" }, blocks);
 }
 
+// An explanation by the built-in assistant: sections of lines, each with its sources. A line can repeat a name
+// or a tag from an AWS account, so it is shown as it is and never read as markup.
+function explained(sections, onCite) {
+  return h("div", { class: "answer-text" }, sections.flatMap((section) => [h("h3", {}, section.title),
+    h("ul", {}, section.lines.map((line) => h("li", {}, line.text, " ", line.cites.map((id) => citeButton(id, onCite)))))]));
+}
+
+// What a question matched in the scan, when no model reads it: each finding can be explained, each asset opened.
+function matchList(sources) {
+  return h("ul", { class: "matches" }, sources.map((s) => h("li", {},
+    s.asset ? h("button", { class: "link", onclick: () => details(s.asset) }, s.label) : s.label,
+    s.finding && h("button", { onclick: () => explain({ ...s.finding, asset: s.asset }) }, "Explain"))));
+}
+
 const docsLink = (url) => (/^https:\/\/docs\.aws\.amazon\.com\//.test(url) ? url : "");
 
 function sourceList(turn, key) {
@@ -89,7 +108,7 @@ function sourceList(turn, key) {
 function passageList(passages) {
   return h("ol", { class: "sources" }, passages.map((p, n) => h("li", {}, h("span", { class: "source-id" }, `D${n + 1}`),
     h("span", {}, docsLink(p.url) ? h("a", { href: p.url, target: "_blank", rel: "noopener noreferrer" }, p.title) : p.title,
-      h("div", { class: "muted" }, `${p.guide}, ${p.section}`), h("p", { class: "passage" }, p.text.slice(0, 700) + (p.text.length > 700 ? "…" : ""))))));
+      h("div", { class: "muted" }, `${p.guide}, ${p.section}`), h("p", { class: "passage" }, p.text)))));
 }
 
 function turnView(turn, n) {
@@ -102,12 +121,21 @@ function turnView(turn, n) {
     setTimeout(() => target.classList.remove("flash"), 1200);
   };
   const head = h("div", { class: "question" }, h("strong", {}, turn.question), turn.about && h("div", { class: "muted" }, `About the finding: ${turn.about}`));
-  if (turn.pending) return h("section", { class: "panel turn" }, head, h("p", { class: "muted", "aria-live": "polite" }, assistant?.cloud ? "Waiting for the answer…" : "Thinking. A local model can take up to a minute on a laptop."));
+  if (turn.pending) return h("section", { class: "panel turn" }, head, h("p", { class: "muted", "aria-live": "polite" }, builtIn() ? "Looking it up…" : assistant?.cloud ? "Waiting for the answer…" : "Thinking. A local model can take up to a minute on a laptop."));
   if (turn.error) return h("section", { class: "panel turn" }, head, h("p", { class: "error" }, turn.error));
   const r = turn.result;
+  const note = r.note && h("p", { class: "advice" }, inline(r.note, cite));
   if (r.mode === "search") {
-    return h("section", { class: "panel turn" }, head, h("p", { class: "advice" }, r.note),
+    const matches = r.sources.filter((s) => s.finding || s.asset);
+    return h("section", { class: "panel turn" }, head, note,
+      matches.length > 0 && h("h3", {}, "In this scan"), matches.length > 0 && matchList(matches),
+      h("h3", {}, "In the AWS documentation"),
       r.passages.length ? passageList(r.passages) : h("p", { class: "muted" }, "No documentation matched. Try other words."));
+  }
+  if (r.mode === "built-in") {
+    return h("section", { class: "panel turn" }, head, note, explained(r.sections, cite),
+      h("details", { class: "source-box", open: true }, h("summary", {}, "Sources"), sourceList(r, key)),
+      h("p", { class: "hint" }, "Built-in assistant: put together from this scan by fixed rules. No AI model was used, and nothing left this computer. A search chose the documentation pages, so check that each one fits."));
   }
   return h("section", { class: "panel turn" }, head,
     formatted(r.answer || "The model gave an empty answer.", cite),
@@ -123,10 +151,11 @@ function askView() {
   resetAsk();
   const docs = assistant?.docs;
   const status = !assistant ? "Loading the assistant…"
-    : `${assistant.model}, ${assistant.cloud ? `sent to ${assistant.destination}` : "on this computer"}. `
+    : (builtIn() ? "Built-in assistant: explains findings by fixed rules, with no AI model. " : `${assistant.model}, ${assistant.cloud ? `sent to ${assistant.destination}` : "on this computer"}. `)
       + (docs?.installed ? `AWS documentation: ${docs.pack} pack from ${docs.built}, ${Number(docs.pages).toLocaleString()} pages.` : "The AWS documentation index is not installed, so answers can only use the scan.");
   const input = h("textarea", { id: "question", rows: 3, maxlength: 2000, oninput: (event) => { ask.draft = event.target.value; },
-    placeholder: ask.finding ? "Ask about this finding…" : "Ask about this scan, for example: Which instances can the internet reach, and why?" });
+    placeholder: builtIn() ? "Search this scan and the AWS documentation, for example: bastion-01, or: require IMDSv2"
+      : ask.finding ? "Ask about this finding…" : "Ask about this scan, for example: Which instances can the internet reach, and why?" });
   input.value = ask.draft; // the page is drawn again when an answer arrives, which must not lose what is being typed
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
@@ -137,12 +166,14 @@ function askView() {
     h("label", { for: "question", class: "visually-hidden" }, "Question"), input,
     h("div", { class: "actions" },
       ask.turns.length > 0 && h("button", { type: "button", disabled: ask.busy, onclick: () => { ask = newAsk(scan.id); render(); } }, "Start over"),
-      h("button", { type: "submit", class: "primary", disabled: ask.busy }, "Ask")));
+      h("button", { type: "submit", class: "primary", disabled: ask.busy }, builtIn() ? "Search" : "Ask")));
   return [
     h("p", { class: "muted" }, status, " ", h("button", { class: "link", onclick: openAssistant }, "Change")),
     form,
     ...ask.turns.map(turnView).reverse(),
-    !ask.turns.length && h("p", { class: "hint" }, "Each answer uses the scan records and AWS documentation passages it cites. Open a finding under Exposure or Visibility and click Explain to ask about it."),
+    !ask.turns.length && h("p", { class: "hint" }, builtIn()
+      ? "Open a finding under Exposure or Visibility and click Explain: the built-in assistant says what the scan found, why it matters there and what to do, with its sources. A question in your own words needs an AI model, which is optional. Until one is set up, this box searches the scan and the AWS documentation."
+      : "Each answer uses the scan records and AWS documentation passages it cites. Open a finding under Exposure or Visibility and click Explain to ask about it."),
   ];
 }
 
@@ -181,6 +212,7 @@ function showProviderFields() {
   const provider = $("assistant-form").provider.value;
   for (const block of document.querySelectorAll("[data-for]")) block.hidden = !block.dataset.for.split(" ").includes(provider);
   $("assistant-form").model_cloud.placeholder = { anthropic: "claude-opus-5-6", bedrock: "Model or inference profile ID from the Bedrock console" }[provider] || "As your provider names it";
+  $("assistant-test").hidden = provider === "builtin"; // no model to ask
   $("assistant-error").textContent = "";
   $("assistant-test-result").textContent = "";
 }
@@ -192,14 +224,14 @@ async function openAssistant() {
   const form = $("assistant-form");
   for (const input of form.querySelectorAll("[name=provider]")) {
     input.checked = input.value === settings.provider;
-    input.closest("label").hidden = input.value !== "local" && !settings.cloud_allowed;
+    input.closest("label").hidden = "cloud" in input.dataset && !settings.cloud_allowed;
   }
   $("cloud-locked").hidden = settings.cloud_allowed;
   form.model_local.value = settings.provider === "local" ? settings.model : "";
   form.model_local.placeholder = settings.local_default;
   form.base_url_local.value = settings.provider === "local" ? settings.base_url : "";
   form.base_url_local.placeholder = "http://localhost:11434/v1";
-  form.model_cloud.value = settings.provider !== "local" ? settings.model : "";
+  form.model_cloud.value = settings.cloud ? settings.model : "";
   form.base_url_openai.value = settings.provider === "openai" ? settings.base_url : "";
   form.region.value = settings.region;
   form.profile.value = settings.profile;
@@ -220,7 +252,7 @@ function assistantBody() {
   const provider = form.provider.value;
   return {
     provider,
-    model: provider === "local" ? form.model_local.value : form.model_cloud.value,
+    model: provider === "local" ? form.model_local.value : provider === "builtin" ? "" : form.model_cloud.value,
     base_url: provider === "local" ? form.base_url_local.value : provider === "openai" ? form.base_url_openai.value : "",
     region: form.region.value,
     profile: form.profile.value,

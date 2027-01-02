@@ -239,7 +239,10 @@ input.external-id { width: 19em; }
 .ask-form .about { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 0 0 8px; }
 .turn .question { margin-bottom: 8px; }
 .answer-text p, .answer-text ul { margin: 8px 0; }
-.answer-text h3 { font-size: 14px; margin: 12px 0 4px; }
+.answer-text h3, .turn > h3 { font-size: 14px; margin: 12px 0 4px; }
+.answer-text li { margin: 4px 0; }
+.matches { list-style: none; padding: 0; margin: 4px 0; }
+.matches li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 6px; }
 .answer-text code, .passage code { font-size: 12px; background: var(--hover); padding: 1px 4px; border-radius: 3px; }
 button.cite { font-size: 11px; padding: 0 4px; margin: 0 1px; vertical-align: 1px; border-radius: 3px; color: var(--accent); }
 .source-box summary { cursor: pointer; color: var(--muted); margin-top: 8px; }

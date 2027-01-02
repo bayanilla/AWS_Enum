@@ -282,18 +282,22 @@
 
   <details id="help-assistant" name="help">
     <summary>6. Ask the assistant</summary>
-    <p>The assistant answers questions about a scan. It reads the scan records that your question is about and the matching pages of AWS documentation, and it marks each statement with its source, such as <b>S1</b> for a scan record or <b>D2</b> for a documentation page. Click a mark to see the source. It cannot call AWS or change anything.</p>
+    <p>The assistant explains what a scan found. It reads the scan records that a finding or a question is about and the matching pages of AWS documentation, and it marks each statement with its source, such as <b>S1</b> for a scan record or <b>D2</b> for a documentation page. Click a mark to see the source. It cannot call AWS or change anything.</p>
+    <p>It works as soon as AWS Enum starts. Open a finding under <b>Exposure</b> or <b>Visibility</b> and click <b>Explain with the assistant</b>. The built-in assistant says what the scan found, why it matters for that asset and what to do. It follows fixed rules and uses no AI model, so there is nothing to download and nothing leaves this computer.</p>
+    <p>The built-in assistant does not answer a question in your own words. Until you add a model, the <b>Ask</b> tab shows what matches your words in the scan and in the AWS documentation.</p>
+    <h3>Add a model (optional)</h3>
+    <p>A model writes the explanations in its own words, and the <b>Ask</b> tab then answers what you type, such as “Which roles can another account use?”. It runs on this computer.</p>
     <ol>
       <li>Start the model. In a terminal, go to the AWS Enum folder and run this once. The first time, it downloads about 8 GB.
         <div class="command"><code>docker compose up -d</code><button type="button">Copy</button></div>
         On a Mac, <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Ollama</a> without Docker answers faster, because Docker on a Mac cannot use the graphics chip. <code>docs/ASSISTANT.md</code> in the AWS Enum folder shows how.</li>
-      <li>Open a scan and click the <b>Ask</b> tab. Type a question, such as “Which roles can another account use?”, and click <b>Ask</b>.</li>
-      <li>Or open a finding under <b>Exposure</b> and click <b>Explain with the assistant</b>.</li>
+      <li>Open the gear menu and click <b>Assistant</b>. Choose <b>Model on this computer</b> and click <b>Save</b>.</li>
+      <li>Open a scan and click the <b>Ask</b> tab. Type a question and click <b>Ask</b>. <b>Explain with the assistant</b> on a finding now asks the model too.</li>
     </ol>
-    <p>A small model on a laptop takes up to a minute to answer. When no model is running, the assistant shows the documentation pages it found and writes no answer.</p>
+    <p>A small model on a laptop takes up to a minute to answer. While the model is not running, the built-in assistant explains findings in its place.</p>
     <p>The AWS documentation comes with AWS Enum and is searched on this computer. The gear menu's <b>Assistant</b> box shows its date.</p>
     <h3>Use a cloud model instead</h3>
-    <p>The model on this computer is the default, and with it nothing leaves the computer. If your organization allows it, the gear menu's <b>Assistant</b> box can connect Amazon Bedrock in your own AWS account, the Anthropic API or the OpenAI API. Each question and the scan records it is about then go to that provider. Account IDs, ARNs, addresses and resource names are replaced with placeholders first, unless you turn that off. A bar at the top of the page says so for as long as a cloud model is connected.</p>
+    <p>With the built-in assistant or a model on this computer, nothing leaves the computer. If your organization allows it, the gear menu's <b>Assistant</b> box can connect Amazon Bedrock in your own AWS account, the Anthropic API or the OpenAI API. Each question and the scan records it is about then go to that provider. Account IDs, ARNs, addresses and resource names are replaced with placeholders first, unless you turn that off. A bar at the top of the page says so for as long as a cloud model is connected.</p>
     <p>To remove the choice on a computer, set <code>AWS_ENUM_CLOUD_AI=off</code> before you start AWS Enum.</p>
   </details>
 
@@ -340,13 +344,14 @@
 <dialog id="assistant-dialog" aria-labelledby="assistant-title">
   <form id="assistant-form">
     <h2 id="assistant-title">Assistant</h2>
-    <p class="hint">The assistant answers questions about a scan from the scan's own records and from AWS documentation, and cites both. Choose the model that writes the answers.</p>
+    <p class="hint">The assistant explains a scan from the scan's own records and from AWS documentation, and cites both. It works without an AI model. A model is optional: it writes the answers and takes questions in your own words.</p>
     <fieldset>
-      <legend>Model</legend>
-      <label class="choice"><input type="radio" name="provider" value="local"> <span><b>Model on this computer</b> (recommended)<br><span class="hint">Nothing leaves this computer. Start it with <code>docker compose up -d</code> in the AWS Enum folder, or use Ollama.</span></span></label>
-      <label class="choice"><input type="radio" name="provider" value="bedrock"> <span><b>Amazon Bedrock</b> in your AWS account</span></label>
-      <label class="choice"><input type="radio" name="provider" value="anthropic"> <span><b>Anthropic API</b> (Claude)</span></label>
-      <label class="choice"><input type="radio" name="provider" value="openai"> <span><b>OpenAI API</b>, or a gateway that works like it</span></label>
+      <legend>Who answers</legend>
+      <label class="choice"><input type="radio" name="provider" value="builtin"> <span><b>Built-in assistant</b>, no AI model (default)<br><span class="hint">Explains each finding by fixed rules, at once. Nothing to download, and nothing leaves this computer.</span></span></label>
+      <label class="choice"><input type="radio" name="provider" value="local"> <span><b>Model on this computer</b><br><span class="hint">A model writes the answers and takes your own questions. Nothing leaves this computer. Start it first with <code>docker compose up -d</code> in the AWS Enum folder, or use Ollama.</span></span></label>
+      <label class="choice"><input type="radio" name="provider" value="bedrock" data-cloud> <span><b>Amazon Bedrock</b> in your AWS account</span></label>
+      <label class="choice"><input type="radio" name="provider" value="anthropic" data-cloud> <span><b>Anthropic API</b> (Claude)</span></label>
+      <label class="choice"><input type="radio" name="provider" value="openai" data-cloud> <span><b>OpenAI API</b>, or a gateway that works like it</span></label>
       <p class="hint" id="cloud-locked" hidden>Cloud models are turned off on this computer by the AWS_ENUM_CLOUD_AI setting.</p>
     </fieldset>
     <div data-for="local">
