@@ -9,3 +9,6 @@ dist/
 scans/
 *.scan.json
 aws-enum.db*
+# The assistant index before it is compressed. Only the .gz belongs in the repository.
+docs-index/*.sqlite
+docs-index/*.partial
