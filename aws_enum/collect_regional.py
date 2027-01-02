@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import policy
+from . import network_path, policy
 from .context import Context, tag_map, text
 
 REGIONAL: dict[str, object] = {}
@@ -149,6 +149,18 @@ def networks(ctx: Context):
         )
 
 
+@collector("ec2", "Route tables")
+def route_tables(ctx: Context):
+    found = ctx.pages(ctx.client("ec2"), "describe_route_tables", "RouteTables")
+    ctx.fact("route_tables", [network_path.route_table(t) for t in found])
+
+
+@collector("ec2", "Network ACLs")
+def network_acls(ctx: Context):
+    found = ctx.pages(ctx.client("ec2"), "describe_network_acls", "NetworkAcls")
+    ctx.fact("network_acls", [network_path.network_acl(a) for a in found])
+
+
 @collector("ec2", "VPC flow logs")
 def flow_logs(ctx: Context):
     traffic, failing = {}, {}
@@ -288,6 +300,7 @@ def load_balancers(ctx: Context):
                 "scheme": lb.get("Scheme"),
                 "dns": lb.get("DNSName"),
                 "vpc": lb.get("VpcId"),
+                "subnets": [z["SubnetId"] for z in lb.get("AvailabilityZones", []) if z.get("SubnetId")],
                 "security_groups": lb.get("SecurityGroups"),
                 "ports": sorted({li["Port"] for li in found if li.get("Port")}) if ok else "unknown",
                 "listeners": sorted(
@@ -318,6 +331,7 @@ def classic_load_balancers(ctx: Context):
                 "scheme": lb.get("Scheme"),
                 "dns": lb.get("DNSName"),
                 "vpc": lb.get("VPCId"),
+                "subnets": lb.get("Subnets"),
                 "security_groups": lb.get("SecurityGroups"),
                 "ports": sorted({li["Listener"]["LoadBalancerPort"] for li in lb["ListenerDescriptions"]}),
                 "listeners": sorted(
@@ -346,6 +360,14 @@ def auto_scaling(ctx: Context):
         )
 
 
+def _database_subnets(database: dict) -> list[str]:
+    """The subnets it can be in: those of its subnet group that are in its own zones, or all if none match."""
+    subnets = (database.get("DBSubnetGroup") or {}).get("Subnets") or []
+    zones = {database.get("AvailabilityZone"), database.get("SecondaryAvailabilityZone")}
+    near = [s for s in subnets if (s.get("SubnetAvailabilityZone") or {}).get("Name") in zones]
+    return sorted(s["SubnetIdentifier"] for s in near or subnets)
+
+
 @collector("rds", "Databases")
 def databases(ctx: Context):
     rds = ctx.client("rds")
@@ -366,6 +388,8 @@ def databases(ctx: Context):
                 "publicly_accessible": d.get("PubliclyAccessible"),
                 "encrypted": d.get("StorageEncrypted"),
                 "cluster": d.get("DBClusterIdentifier"),
+                "vpc": (d.get("DBSubnetGroup") or {}).get("VpcId"),
+                "subnets": _database_subnets(d),
                 "security_groups": [g["VpcSecurityGroupId"] for g in d.get("VpcSecurityGroups", [])],
             },
         )
@@ -446,6 +470,10 @@ def redshift(ctx: Context):
                 "endpoint": endpoint.get("Address"),
                 "ports": [endpoint["Port"]] if endpoint.get("Port") else [],
                 "publicly_accessible": c.get("PubliclyAccessible"),
+                "vpc": c.get("VpcId"),
+                "private_ips": [
+                    n["PrivateIPAddress"] for n in c.get("ClusterNodes", []) if n.get("PrivateIPAddress")
+                ],
                 "encrypted": c.get("Encrypted"),
                 "security_groups": [g["VpcSecurityGroupId"] for g in c.get("VpcSecurityGroups", [])],
             },

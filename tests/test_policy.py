@@ -1,6 +1,6 @@
 import pytest
 
-from aws_enum import policy
+from aws_enum import addresses, policy
 from aws_enum.analyze import describe_rules
 
 OURS = "111111111111"
@@ -112,7 +112,8 @@ def test_sources_that_cover_the_internet(sources, everyone):
     ],
 )
 def test_wide_and_huge_ranges(cidr, wide, huge):
-    assert (policy.is_wide_cidr(cidr), policy.is_huge_cidr(cidr)) == (wide, huge)
+    found = addresses.parse(cidr)
+    assert (bool(found) and addresses.is_wide(found), policy.is_huge_cidr(cidr)) == (wide, huge)
 
 
 def rule(protocol, low=None, high=None):
