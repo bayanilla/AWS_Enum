@@ -237,6 +237,28 @@ def test_scanning_from_the_management_account_is_noted(result):
 
 
 @pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("refused", [("DescribeInstances",), ("ec2",)])
+def test_a_region_that_refuses_only_ec2_is_not_closed(accounts, monkeypatch, named, refused):
+    original = botocore.client.BaseClient._make_api_call
+
+    def limited(self, operation, parameters):
+        names = {operation, self.meta.service_model.service_name}
+        if self.meta.region_name != "eu-west-1" or not names & set(refused) or operation == "DescribeRegions":
+            return original(self, operation, parameters)
+        message = "You are not authorized" + (" by a service control policy" if named else "")
+        raise ClientError({"Error": {"Code": "UnauthorizedOperation", "Message": message}}, operation)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", limited)
+    options = scanner.Options(regions=["us-east-1", "eu-west-1"])
+    result = scanner.run(scanner.new_scan(options), options).to_dict()
+    account = result["accounts"][0]
+    assert account["regions"] == ["eu-west-1", "us-east-1"] and not account["blocked"]
+    assert ("EC2 instances", "eu-west-1") in {(g["what"], g["region"]) for g in result["gaps"]}
+    assert status(result, account["id"], "eu-west-1", "Host access") == "unknown"
+    assert status(result, account["id"], "eu-west-1", "CloudTrail") == "on"
+
+
+@pytest.mark.parametrize("named", [True, False])
 def test_an_account_limited_to_its_home_region_is_reported_once(accounts, monkeypatch, named):
     """Newer AWS accounts refuse nearly everything outside a home region, which is often not us-east-1."""
     original = botocore.client.BaseClient._make_api_call
@@ -245,7 +267,9 @@ def test_an_account_limited_to_its_home_region_is_reported_once(accounts, monkey
         service, region = self.meta.service_model.service_name, self.meta.region_name
         everywhere = ("iam", "sts", "organizations", "route53", "cloudfront")
         plan_allows = service not in ("guardduty", "securityhub", "accessanalyzer")
-        if (region == "us-east-2" and plan_allows) or service in everywhere:
+        # The policy that AWS uses leaves a few services out in us-east-1.
+        left_out = region == "us-east-1" and service in ("acm", "logs")
+        if (region == "us-east-2" and plan_allows) or service in everywhere or left_out:
             return original(self, operation, parameters)
         message = "You are not authorized"
         if named:  # AWS does not name the policy for every service
@@ -263,6 +287,7 @@ def test_an_account_limited_to_its_home_region_is_reported_once(accounts, monkey
     assert not [g for g in result["gaps"] if g["reason"] == "denied" and g["region"] in account["blocked"]]
     summary = [g for g in result["gaps"] if g["what"] == "Regions that are closed to this account"]
     assert len(summary) == 1 and summary[0]["count"] > 100
+    assert ("may be on your sign-in only" in summary[0]["message"]) is not named
     assert {c["region"] for c in result["checks"]} == {"us-east-2"}
     for source in ("GuardDuty", "Security Hub", "Access Analyzer"):
         assert status(result, account["id"], "us-east-2", source) == ("blocked" if named else "unknown")

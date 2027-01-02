@@ -18,6 +18,7 @@ const TABS = ["Overview", "Assets", "Exposure", "Visibility", "Gaps"];
 const SOURCES = ["CloudTrail", "GuardDuty", "Config", "Security Hub", "Access Analyzer", "VPC flow logs", "Host access"];
 const SEVERITIES = ["critical", "high", "medium", "low"];
 const PAGE = 200;
+const ADMIN_LIMIT = "“Administrator” means that a policy grants full access. Explicit denies, permissions boundaries and organization policies can take some of it away, and are not checked. Other ways to gain full access are not checked either.";
 const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
 let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
@@ -246,6 +247,7 @@ function exposure() {
   return [unsure > 0 && h("p", { class: "advice" }, `The scan could not tell whether ${count(unsure, "asset")} can be reached from outside, because something was not readable. `,
       h("button", { class: "link", onclick: () => show("Assets", { public: "unknown" }) }, "Show them")),
     h("p", { class: "muted" }, `${count(list.length, "finding")}. Network reach is worked out from public addresses and security groups. Network ACLs and routes are not checked.`),
+    list.some((f) => f.category === "identity") && h("p", { class: "muted" }, ADMIN_LIMIT),
     ...(list.length ? findingList(list) : [h("p", { class: "muted" }, "Nothing matches. Check Gaps before you treat this as a clean result.")])];
 }
 
@@ -340,6 +342,7 @@ function details(asset) {
     ...(related.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, related.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)))))] : []),
     ...inboundRules(asset),
     h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules").map(([k, v]) => [title(k), v])),
+    "administrator" in asset.details && h("p", { class: "hint" }, ADMIN_LIMIT),
     h("h2", {}, "Tags"), tags.length ? facts(tags) : h("p", { class: "muted" }, "No tags."));
   if (!$("asset-dialog").open) $("asset-dialog").showModal(); // a link inside it can lead to another asset
   $("asset-dialog").scrollTop = 0;

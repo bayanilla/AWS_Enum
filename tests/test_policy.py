@@ -29,6 +29,7 @@ def doc(principal, condition=None, effect="Allow"):
         ("*", {"StringEqualsIfExists": {"aws:PrincipalOrgID": "o-1"}}, True),
         ("*", {"Bool": {"aws:SecureTransport": "true"}}, True),
         ("*", {"IpAddress": {"aws:SourceIp": "0.0.0.0/0"}}, True),
+        ("*", {"IpAddress": {"aws:SourceIp": ["0.0.0.0/1"]}}, True),
         ("*", {"IpAddress": {"aws:SourceIp": ["203.0.113.0/24"]}}, False),
     ],
 )
@@ -64,17 +65,54 @@ def test_github_trust(subject, unscoped):
 
 
 @pytest.mark.parametrize(
-    ("cidr", "is_open"),
+    ("sources", "everyone"),
     [
-        ("0.0.0.0/0", True),
-        ("0.0.0.0/1", True),
-        ("::/0", True),
-        ("10.0.0.0/8", False),
-        ("2001:db8::/32", False),
+        (["0.0.0.0/0"], True),
+        (["::/0"], True),
+        (["2000::/3"], True),
+        (["0.0.0.0/1", "128.0.0.0/1"], True),
+        (["::/1", "8000::/1"], True),
+        # Everything but the reserved ranges, which is a common way to write "the internet".
+        (
+            [
+                "0.0.0.0/5",
+                "8.0.0.0/7",
+                "11.0.0.0/8",
+                "12.0.0.0/6",
+                "16.0.0.0/4",
+                "32.0.0.0/3",
+                "64.0.0.0/2",
+                "128.0.0.0/2",
+                "192.0.0.0/3",
+            ],
+            True,
+        ),
+        (["0.0.0.0/1"], False),
+        (["8.0.0.0/7"], False),
+        (["0.0.0.0/1", "128.0.0.0/2"], False),
+        (["0.0.0.0/1", "::/2"], True),
+        (["10.0.0.0/8", "sg-1", "pl-1"], False),
+        ([], False),
     ],
 )
-def test_open_cidr(cidr, is_open):
-    assert policy.is_open_cidr(cidr) is is_open
+def test_sources_that_cover_the_internet(sources, everyone):
+    assert policy.covers_internet(sources) is everyone
+
+
+@pytest.mark.parametrize(
+    ("cidr", "wide", "huge"),
+    [
+        ("0.0.0.0/1", True, True),
+        ("8.0.0.0/7", True, True),
+        ("52.0.0.0/8", True, False),
+        ("10.0.0.0/8", False, False),
+        ("203.0.113.0/24", False, False),
+        ("2001:db8::/32", False, False),
+        ("sg-1", False, False),
+    ],
+)
+def test_wide_and_huge_ranges(cidr, wide, huge):
+    assert (policy.is_wide_cidr(cidr), policy.is_huge_cidr(cidr)) == (wide, huge)
 
 
 def rule(protocol, low=None, high=None):

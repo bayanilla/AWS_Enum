@@ -119,6 +119,8 @@ Search under **Assets** covers every field, so you can paste an IP address, ARN 
 - **Inbound rules** are listed on each security group, and on everything that uses it. Select an asset to see them.
 - **Network exposure is worked out, not tested.** It compares public addresses with security group rules. It does not check network ACLs or routes, and it does not connect to anything.
 - **Untagged resources in services not listed above** are found only in regions where AWS Resource Explorer already has an index and a default view. The scan never turns Resource Explorer on, because that would create resources in your account. **Gaps** names the regions where it is missing.
+- **"Administrator" means that a policy grants full access.** The scan looks for policies that allow every action on every resource. It does not work out what someone can really do: explicit denies, permissions boundaries and organization policies can take some of that access away, and narrower permissions can sometimes be used to gain full access. Use the [IAM policy simulator](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_testing-policies.html) when you need to be sure about one person or role.
+- **A "very wide range"** is not the whole internet, but is too large to belong to one office or partner. The largest ones, wider than an IPv4 /8, are rated as high as an open port and count as internet-facing.
 - **"Not used in 90 days" is a prompt to check,** not proof that something is safe to remove. Some roles exist for yearly or emergency use.
 - **"Outside account" means an account that the scan does not know.** If your profile cannot list the organization, your own other accounts can show up this way.
 
