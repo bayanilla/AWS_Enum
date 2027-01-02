@@ -20,8 +20,8 @@ OUTSIDE_ACCOUNT = "999988887777"
 ROLE = "SecurityAudit"
 
 
-def start() -> dict[str, str]:
-    """Replace AWS with the simulation for this process and return its accounts by name."""
+def start_empty() -> None:
+    """Replace AWS with an empty simulation for this process."""
     for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN"):
         os.environ.pop(name, None)
     os.environ.update(
@@ -38,6 +38,11 @@ def start() -> dict[str, str]:
     # calls both at once, so load them now.
     for service in ("elb", "elbv2"):
         get_backend(service)
+
+
+def start() -> dict[str, str]:
+    """Replace AWS with the simulation for this process and return its accounts by name."""
+    start_empty()
     organizations = boto3.client("organizations")
     organizations.create_organization(FeatureSet="ALL")
     accounts = {"management": boto3.client("sts").get_caller_identity()["Account"]}
