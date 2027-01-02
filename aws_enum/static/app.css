@@ -225,4 +225,4 @@ td.number { text-align: right; font-variant-numeric: tabular-nums; }
 .progress-accounts li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .account-tools a { margin-left: auto; }
-input.external-id { width: 14em; }
+input.external-id { width: 19em; }

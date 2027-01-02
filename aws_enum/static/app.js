@@ -133,8 +133,14 @@ const resultOf = (account) => (account.status === "scanning" ? "waiting" : accou
 const AGAIN = ["partial", "denied", "failed", "stopped", "waiting"]; // results that another run can improve
 const left = () => scan.accounts.filter((a) => a.status !== "done" && a.result !== "inactive").length;
 
-// The external ID of an organization scan is never saved, so carrying on asks for it again.
-const externalField = () => scan.options.external_id && h("input", { class: "external-id", placeholder: "External ID", "aria-label": "External ID", autocomplete: "off" });
+// The external ID of an organization scan is never saved, so carrying on asks for it again. Scans of earlier
+// versions do not say whether they used one, so for those it is asked for but not needed.
+function externalField() {
+  const used = scan.options.external_id;
+  if (used === false || (used === undefined && !scan.options.organization)) return null;
+  const label = used ? "External ID" : "External ID, if the role needs one";
+  return h("input", { class: "external-id", placeholder: label, "aria-label": label, autocomplete: "off" });
+}
 
 let runNote = ""; // what to say once about the run that has just ended
 

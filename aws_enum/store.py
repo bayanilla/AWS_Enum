@@ -473,9 +473,7 @@ class Store:
         gaps = result.get("gaps", [])
         for account in accounts:
             if "result" not in account:  # saved before results were graded
-                partial = any(g["account"] == account["id"] and unread(g) for g in gaps)
-                graded = {"done": "partial" if partial else "complete", "failed": "failed"}
-                account["result"] = graded.get(account.get("status"), "")
+                account["result"] = _graded(account, [g for g in gaps if g["account"] == account["id"]])
         names = {a["id"]: a.get("name", "") for a in accounts}
         order = {a["id"]: position for position, a in enumerate(accounts)}
         with self._lock, self._db:
@@ -1054,6 +1052,24 @@ class Store:
             setattr(scan, name, described[name])
         scan.accounts = [Account(**a) for a in described["accounts"]]
         return scan
+
+
+def _graded(account: dict, gaps: list[dict]) -> str:
+    """How far the scan of an account got, for a scan that was saved before each account had a result.
+
+    Earlier versions marked an account as done or failed, and said why in its message and in a gap.
+    """
+    if account.get("status") == "done":
+        return "partial" if any(unread(g) for g in gaps) else "complete"
+    if account.get("status") != "failed":
+        return ""  # the scan ended before it reached the account
+    message = account.get("message") or ""
+    if message == "Stopped before it finished.":
+        return "stopped"
+    whole = [g for g in gaps if g["what"] == "Whole account"]
+    if not whole and re.fullmatch(r"The account is \w+\.", message):
+        return "inactive"  # suspended or closed
+    return "denied" if any(g["reason"] == "denied" for g in whole) else "failed"
 
 
 def _cell(value) -> str:

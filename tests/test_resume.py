@@ -70,6 +70,60 @@ def test_scans_saved_as_files_by_earlier_versions_still_open(result, tmp_path):
     assert (tmp_path / f"{old['id']}.json").exists()  # the file is left where it was
 
 
+def test_accounts_of_scans_saved_by_earlier_versions_get_the_result_they_had(tmp_path):
+    def account(number, status, message=""):
+        return {"id": f"{number:012}", "name": "", "status": status, "message": message, "regions": []}
+
+    denied = "AccessDenied: User is not authorized to perform: sts:AssumeRole"
+    old = {
+        "id": "20270101-000000-abcdef",
+        "status": "cancelled",
+        "accounts": [
+            account(1, "done"),
+            account(2, "done"),
+            account(3, "failed", denied),
+            account(4, "failed", "Could not connect to the endpoint URL"),
+            account(5, "failed", "The account is suspended."),
+            account(6, "failed", "Stopped before it finished."),
+            account(7, "pending"),
+        ],
+        "gaps": [
+            {
+                "account": f"{2:012}",
+                "region": "us-east-1",
+                "what": "Lambda",
+                "reason": "denied",
+                "message": "",
+            },
+            {
+                "account": f"{3:012}",
+                "region": "global",
+                "what": "Whole account",
+                "reason": "denied",
+                "message": "",
+            },
+            {"account": f"{4:012}", "region": "global", "what": "Whole account", "reason": "unreachable"},
+        ],
+    }
+    for gap in old["gaps"]:
+        gap.setdefault("message", "")
+    (tmp_path / f"{old['id']}.json").write_text(json.dumps(old))
+    store = Store(tmp_path)
+    found = store.describe(store.ids()[0])
+    assert [a["result"] for a in found["accounts"]] == [
+        "complete",
+        "partial",
+        "denied",
+        "failed",
+        "inactive",
+        "stopped",
+        "",
+    ]
+    whole = found["integrity"]
+    assert (whole["active"], whole["complete"], whole["status"]) == (6, 1, "incomplete")
+    assert scanner.resumable(found)  # and it can be carried on, like a scan that this version stopped
+
+
 def test_accounts_do_not_share_results(accounts):
     scan = Scan("20270101-000000-abcdef", {})
     first, second = Account("111111111111"), Account("222222222222")
