@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from . import network_path, policy
 from .context import Context, tag_map, text
 from .model import Asset
@@ -147,6 +149,7 @@ def security_groups(ctx: Context):
                 "vpc": g.get("VpcId"),
             },
         ).details["inbound_rules"] = _inbound_rules(g)  # kept when empty, which also means something
+    ctx.fact("security_groups_read", True)
 
 
 @collector("ec2", "VPCs and subnets")
@@ -1101,9 +1104,11 @@ def _unlisted(ctx: Context):
     with ctx.scan.lock:
         known = {_loose(a.arn): a for a in ctx.scan.assets.values() if a.arn and a.account == ctx.account}
         ignored = ctx.scan.facts.get((ctx.account, ctx.region, "aws_managed_keys"), set())
+        groups_read = (ctx.account, ctx.region, "security_groups_read") in ctx.scan.facts
 
     def record(arn: str, tags: dict, source: str) -> Asset | None:
         """Return the asset when it is new."""
+        arn = _as_instance(arn)
         asset = known.get(_loose(arn))
         if asset:
             if not asset.tags:
@@ -1115,6 +1120,8 @@ def _unlisted(ctx: Context):
             return None
         _, _, service, region, _, resource = arn.split(":", 5)
         kind, _, rest = resource.replace(":", "/", 1).partition("/")
+        if groups_read and service == "ec2" and kind in ("security-group", "security-group-rule"):
+            return None  # EC2 listed every group with its rules, so this one is deleted or already shown in its group
         return ctx.asset(
             service,
             kind.replace("-", " ") if rest else "resource",
@@ -1215,6 +1222,14 @@ def explored_resources(ctx: Context):
 
 
 explored_resources.service = "resource-explorer-2"
+
+
+def _as_instance(arn: str) -> str:
+    """The ARN of the EC2 instance behind a Systems Manager one, so that one machine is listed once.
+
+    Systems Manager gives machines outside EC2 an ID that starts with mi-. Those have no other entry and stay.
+    """
+    return re.sub(r"^(arn:[^:]+):ssm:([^:]*:[^:]*):managed-instance/(i-)", r"\1:ec2:\2:instance/\3", arn)
 
 
 def _loose(arn: str) -> str:
