@@ -207,6 +207,18 @@ def _user(ctx: Context, client, user: dict, admin: bool, sign_ins: dict | None):
         )
 
 
+def _managed_by_aws(role: dict) -> bool:
+    """Whether AWS looks after the role, so that it is not the person's to remove.
+
+    These are service-linked roles, single sign-on roles, and those that AWS puts in newer accounts. Anyone can
+    create a role under /managed/, so those need the name that AWS gives them too.
+    """
+    path = role.get("Path", "")
+    return path.startswith(("/aws-service-role/", "/aws-reserved/")) or (
+        path == "/managed/" and role["RoleName"].startswith("AWSManaged")
+    )
+
+
 def _role(ctx: Context, role: dict, admin: bool):
     trust = role.get("AssumeRolePolicyDocument")
     last_used = (role.get("RoleLastUsed") or {}).get("LastUsedDate")
@@ -251,9 +263,7 @@ def _role(ctx: Context, role: dict, admin: bool):
             "Add a condition on token.actions.githubusercontent.com:sub that names your repositories.",
             asset,
         )
-    # Service-linked and single sign-on roles are managed by AWS services, so they are not yours to remove.
-    managed = role.get("Path", "").startswith(("/aws-service-role/", "/aws-reserved/"))
-    if not managed and _unused(role["CreateDate"], last_used):
+    if not _managed_by_aws(role) and _unused(role["CreateDate"], last_used):
         ctx.finding(
             "medium" if admin else "low",
             "identity",

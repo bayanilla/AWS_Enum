@@ -49,13 +49,20 @@ _EC2_CATEGORY = {
     ),
     **dict.fromkeys(("volume", "snapshot"), "Storage"),
 }
+# Settings and access lists of the database services, named as in their ARNs. AWS creates default ones in accounts
+# that have no database, so they must not count as databases.
+_DATABASE_SETTINGS = {
+    *("parametergroup", "subnetgroup", "securitygroup", "acl", "user", "usergroup"),  # all but RDS
+    *("pg", "cluster pg", "og", "subgrp", "secgrp", "es"),  # RDS
+}
 
 
 def category(service: str, type_: str) -> str:
     """The group that the Overview and the Assets filter put an asset in."""
     if service == "ec2":
         return _EC2_CATEGORY.get(type_, "Network")
-    return _SERVICE_CATEGORY.get(service, "Everything else")
+    found = _SERVICE_CATEGORY.get(service, "Everything else")
+    return "Everything else" if found == "Databases" and type_ in _DATABASE_SETTINGS else found
 
 
 @dataclass

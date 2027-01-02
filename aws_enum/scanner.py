@@ -280,8 +280,8 @@ def _prepare(scan: Scan, options: Options, session, resuming: bool) -> Place:
     scan.caller = identity["Arn"]
     scan.notices = credential_warnings(session, identity["Arn"])
 
-    members = _organization(scan, session, own, home, required=options.organization)
-    known = {own} | {a.id for a in members}
+    members, management = _organization(scan, session, own, home, required=options.organization)
+    known = {own} | {a.id for a in members} | management
     if not resuming:
         current = next((a for a in members if a.id == own), None) or Account(own, _alias(session, home))
         scan.accounts = [current]
@@ -435,13 +435,19 @@ def _alias(session, home: str) -> str:
         return ""  # only a display name
 
 
-def _organization(scan: Scan, session, own: str, home: str, required: bool) -> list[Account]:
-    """The organization's accounts. Also read for a single account, to tell inside sharing from outside."""
+def _organization(scan: Scan, session, own: str, home: str, required: bool) -> tuple[list[Account], set[str]]:
+    """The organization's accounts, and the ID of its management account if there is one.
+
+    Also read for a single account, to tell inside sharing from outside. A member account can usually see which
+    account manages it but not list the others, so the management account is returned even when the list is refused.
+    """
+    management = set()
     client = session.client("organizations", region_name=home, config=CLIENT_CONFIG)
     try:
         organization = client.describe_organization()["Organization"]
         scan.organization = organization["Id"]
-        if required and organization.get("MasterAccountId") == own:
+        management = {organization["MasterAccountId"]} if organization.get("MasterAccountId") else set()
+        if required and own in management:
             scan.notices.append(
                 "This scan started from the management account. AWS recommends using that account only for tasks "
                 "that need it. Next time, start from a delegated administrator account."
@@ -455,7 +461,7 @@ def _organization(scan: Scan, session, own: str, home: str, required: bool) -> l
                     account.status, account.message = "failed", f"The account is {str(state).lower()}."
                     account.result = "inactive"
                 accounts.append(account)
-        return accounts
+        return accounts, management
     except (ClientError, BotoCoreError) as error:
         if required:
             raise ScanError(
@@ -466,7 +472,7 @@ def _organization(scan: Scan, session, own: str, home: str, required: bool) -> l
             reason, message = classify(error)
             what = "Organization account list (other accounts of yours may be reported as outside accounts)"
             scan.add_gap(Gap(own, "global", what, reason, message))
-        return []
+        return [], management
 
 
 def _assume(session, account: str, place: Place, options: Options):
