@@ -4,12 +4,15 @@
     python benchmarks/acceptance.py recovery --accounts 25
     python benchmarks/acceptance.py expiry --accounts 25
     python benchmarks/acceptance.py same --accounts 25
+    python benchmarks/acceptance.py large --hosts 1600
 
 `scale` scans the organization and reports time, memory, and whether every account got the right findings.
 `recovery` interrupts one scan three times, each in a new process: killed, stopped, and killed again. It checks
 what is saved after each, carries on, and compares the end result with a scan that was never interrupted.
 `expiry` lets the sign-in run out twice during one scan, signs in again each time, and compares the same way.
 `same` compares one account at a time with several at once.
+`large` scans one account with many resources (`--hosts`), and reports whether all of them were found and how
+long the tool's own work took.
 
 The AWS side is moto, in memory. Times show the tool's own work, not AWS response times or throttling.
 """
@@ -359,6 +362,80 @@ def expiry(args) -> int:
     )
 
 
+def large(args) -> int:
+    """One account with many resources: whether everything is found, and how long the tool's own work takes.
+
+    The simulator's lists get slower as an account grows, so most of the scan time is the simulator's. With
+    `--one-at-a-time`, calls to it run one by one and their time is reported apart.
+    """
+    mock_random.seed(20270101)
+    demo.start_empty()
+    began = time.perf_counter()
+    expected = simulate.build_large(args.hosts)
+    built = time.perf_counter() - began
+    calls = simulate.count_calls(args.one_at_a_time)
+    spent = {"analyze": 0.0, "save": 0.0}
+
+    def timed(name, real):
+        def run(*arguments):
+            began = time.perf_counter()
+            try:
+                return real(*arguments)
+            finally:
+                spent[name] += time.perf_counter() - began
+
+        return run
+
+    chosen = scanner.Options(regions=["us-east-1"])
+    with tempfile.TemporaryDirectory() as folder:
+        store = Store(Path(folder))
+        scanner.analyze, store.save_account = (
+            timed("analyze", scanner.analyze),
+            timed("save", store.save_account),
+        )
+        began = time.perf_counter()
+        scan = scanner.run(scanner.new_scan(chosen), chosen, store=store)
+        seconds = time.perf_counter() - began
+        began = time.perf_counter()
+        store.summary(scan.id), store.assets(scan.id, {}), store.finding_groups(scan.id, {})
+        first_screen = time.perf_counter() - began
+        result = store.export(scan.id)
+        megabytes = sum(p.stat().st_size for p in Path(folder).iterdir()) / 1e6
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
+        1024 if sys.platform != "darwin" else 1024 * 1024
+    )
+    kinds = Counter(a["type"] for a in result["assets"])
+    found = {kind: kinds[kind] for kind in expected if kind != "open to the internet"}
+    found["open to the internet"] = sum(
+        f["title"] == "Instance is open to the internet" for f in result["findings"]
+    )
+    report = {
+        "status": result["status"],
+        "account_result": result["accounts"][0]["result"],
+        "hosts": args.hosts,
+        "assets": len(result["assets"]),
+        "findings": len(result["findings"]),
+        "expected": expected,
+        "found": found,
+        "rows_saved_twice": twice(result),
+        "seconds_to_build_the_account": round(built),
+        "seconds_to_scan": round(seconds, 1),
+        "aws_calls": calls["calls"],
+        "seconds_to_analyze": round(spent["analyze"], 2),
+        "seconds_to_save": round(spent["save"], 2),
+        "seconds_for_first_screen": round(first_screen, 3),
+        "peak_memory_mb": round(peak),
+        "database_mb": round(megabytes, 1),
+    }
+    if args.one_at_a_time:
+        report["seconds_inside_the_simulator"] = round(calls["seconds"], 1)
+    print(json.dumps(report, indent=2))
+    # The account also has what AWS gives every account, such as default groups, so assets can be a few more.
+    every = all(found[kind] >= wanted for kind, wanted in expected.items())
+    exact = found["open to the internet"] == expected["open to the internet"]
+    return 0 if every and exact and report["status"] == "done" and not report["rows_saved_twice"] else 1
+
+
 def same(args) -> int:
     kinds = build(args.accounts)
     store = Store(memory=True)
@@ -379,11 +456,15 @@ def same(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("check", choices=("scale", "recovery", "expiry", "same"))
+    parser.add_argument("check", choices=("scale", "recovery", "expiry", "same", "large"))
     parser.add_argument(
         "--accounts", type=int, default=25, help="member accounts, besides the management account"
     )
     parser.add_argument("--at-once", type=int, default=scanner.ACCOUNTS_AT_ONCE)
+    parser.add_argument("--hosts", type=int, default=400, help="large: instances in the one account")
+    parser.add_argument(
+        "--one-at-a-time", action="store_true", help="large: time the calls to the simulator apart"
+    )
     parser.add_argument(
         "--die-after",
         type=int,
@@ -397,7 +478,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.child:
         return _child(args)
-    return {"scale": scale, "recovery": recovery, "expiry": expiry, "same": same}[args.check](args)
+    checks = {"scale": scale, "recovery": recovery, "expiry": expiry, "same": same, "large": large}
+    return checks[args.check](args)
 
 
 if __name__ == "__main__":

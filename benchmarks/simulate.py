@@ -6,7 +6,9 @@ before the scan runs. The AWS side is moto, in memory. Nothing here touches a re
 
 from __future__ import annotations
 
+import threading
 import time
+from contextlib import nullcontext
 
 import boto3
 import botocore.client
@@ -84,6 +86,71 @@ def _quiet(session, account: str) -> None:
 
 
 _SEED = {"exposed": _exposed, "identity": _identity, "quiet": _quiet}
+
+
+def build_large(hosts: int) -> dict[str, int]:
+    """One account with many resources, and no organization. Returns how many of each the scan must find.
+
+    Every host has a security group of its own, a network interface and a volume. One host in ten is open to
+    the internet on port 22. A quarter as many unused groups, buckets and roles are added.
+    """
+    session = boto3.Session(region_name="us-east-1")
+    ec2 = session.client("ec2")
+    vpc = ec2.create_vpc(CidrBlock="10.20.0.0/16")["Vpc"]["VpcId"]
+    subnet = ec2.create_subnet(VpcId=vpc, CidrBlock="10.20.64.0/18")["Subnet"]["SubnetId"]
+    gateway = ec2.create_internet_gateway()["InternetGateway"]["InternetGatewayId"]
+    ec2.attach_internet_gateway(InternetGatewayId=gateway, VpcId=vpc)
+    table = ec2.create_route_table(VpcId=vpc)["RouteTable"]["RouteTableId"]
+    ec2.create_route(RouteTableId=table, DestinationCidrBlock="0.0.0.0/0", GatewayId=gateway)
+    ec2.associate_route_table(RouteTableId=table, SubnetId=subnet)
+    for number in range(hosts):
+        open_ = number % 10 == 0
+        group = demo._group(
+            session,
+            "us-east-1",
+            vpc,
+            f"app-{number}",
+            [22] if open_ else [443],
+            "0.0.0.0/0" if open_ else "10.20.0.0/16",
+        )
+        demo._host(session, "us-east-1", subnet, group, f"host-{number}", open_, "required")
+    others = hosts // 4
+    s3, iam = session.client("s3"), session.client("iam")
+    for number in range(others):
+        ec2.create_security_group(GroupName=f"unused-{number}", Description="unused", VpcId=vpc)
+        s3.create_bucket(Bucket=f"bucket-{number}-of-{others}")
+        iam.create_role(
+            RoleName=f"role-{number}", AssumeRolePolicyDocument=demo._trust({"Service": "ec2.amazonaws.com"})
+        )
+    return {
+        "instance": hosts,
+        "security group": hosts + others,
+        "network interface": hosts,
+        "volume": hosts,
+        "bucket": others,
+        "role": others,
+        "open to the internet": -(-hosts // 10),
+    }
+
+
+def count_calls(one_at_a_time: bool = False) -> dict:
+    """Count AWS calls. With one call at a time, also the time spent in them, which is the simulator's own."""
+    real = botocore.client.BaseClient._make_api_call
+    found = {"calls": 0, "seconds": 0.0}
+    lock, turn = threading.Lock(), threading.Lock() if one_at_a_time else nullcontext()
+
+    def call(self, operation, arguments):
+        with turn:
+            began = time.perf_counter()
+            try:
+                return real(self, operation, arguments)
+            finally:
+                with lock:
+                    found["calls"] += 1
+                    found["seconds"] += time.perf_counter() - began
+
+    botocore.client.BaseClient._make_api_call = call
+    return found
 
 
 def refuse(accounts: set[str]) -> None:
