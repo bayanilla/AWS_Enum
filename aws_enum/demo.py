@@ -12,6 +12,7 @@ import zipfile
 
 import boto3
 from moto import mock_aws
+from moto.backends import get_backend
 from moto.core.responses import ActionResult
 from moto.ec2.responses.elastic_block_store import ElasticBlockStore
 
@@ -33,6 +34,10 @@ def start() -> dict[str, str]:
     )
     _honour_public_snapshot_filter()
     mock_aws().start()
+    # moto loads a service when it is first called. These two load each other, which can lock up when the scan
+    # calls both at once, so load them now.
+    for service in ("elb", "elbv2"):
+        get_backend(service)
     organizations = boto3.client("organizations")
     organizations.create_organization(FeatureSet="ALL")
     accounts = {"management": boto3.client("sts").get_caller_identity()["Account"]}
