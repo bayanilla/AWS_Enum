@@ -78,7 +78,7 @@ class Account:
     status: str = "pending"  # pending | scanning | done | failed
     message: str = ""
     regions: list[str] = field(default_factory=list)
-    blocked: list[str] = field(default_factory=list)  # regions where an organization policy denies EC2
+    blocked: list[str] = field(default_factory=list)  # regions where a policy denies most calls
 
 
 class Scan:

@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from . import policy
 from .context import blocked_by_organization
-from .model import Asset, Check, Finding, Gap, Scan
+from .model import SEVERITIES, Asset, Check, Finding, Gap, Scan
 
 SENSITIVE_PORTS = {
     21: "FTP",
@@ -150,10 +150,18 @@ def _blocked_regions(scan: Scan, account: str) -> None:
     # AWS does not always name the policy. A refusal here while another region answers means the same thing.
     another_answers = bool(record) and any(r not in refusals for r in record.regions)
     blocked = sorted(
-        r for r, message in refusals.items() if another_answers or blocked_by_organization(message)
+        r
+        for r, message in refusals.items()
+        if (another_answers or blocked_by_organization(message)) and _mostly_refused(scan, account, r)
     )
     if not blocked:
         return
+    unnamed = [r for r in blocked if not blocked_by_organization(refusals[r])]
+    doubt = (
+        f"AWS did not name an organization policy for {', '.join(unnamed)}, so the limit may be on your sign-in only. "
+        if unnamed
+        else ""
+    )
     record.blocked = blocked
     record.regions = [r for r in record.regions if r not in blocked]
     refused = [k for k in scan.gaps if k[0] == account and k[1] in blocked and k[3] == "denied"]
@@ -167,11 +175,22 @@ def _blocked_regions(scan: Scan, account: str) -> None:
             blocked[0] if len(blocked) == 1 else "multiple",
             "Regions that are closed to this account",
             "denied",
-            f"A policy denies most calls in {', '.join(blocked)}. This is normal for accounts that "
-            "are limited to a home region. Anything created there before the policy applied would not be listed.",
+            f"Most calls are denied in {', '.join(blocked)}. This is normal for accounts that are limited to a "
+            f"home region. {doubt}Anything that exists there is not listed.",
             count,
         )
     )
+
+
+def _mostly_refused(scan: Scan, account: str, region: str) -> bool:
+    """Tell a closed region from one where only some services are refused, such as EC2 alone.
+
+    A closed region can still answer for a few services, because the policies that close regions leave some out.
+    """
+    refused = {k[2] for k in scan.gaps if k[0] == account and k[1] == region and k[3] == "denied"}
+    # Some collectors record a refusal and carry on, so finishing is not enough.
+    answered = scan.facts.get((account, region, "answered"), set()) - refused
+    return len(refused) > len(answered)
 
 
 def _blocked_sources(scan: Scan, account: str) -> None:
@@ -190,25 +209,43 @@ def _blocked_sources(scan: Scan, account: str) -> None:
             )
 
 
-def _open_rules(
-    asset: Asset, groups: dict[str, Asset], version: int | None = None, wanted=policy.is_open_cidr
-) -> list[dict]:
-    rules = []
-    for group in asset.details.get("security_groups", []):
-        for rule in groups[group].details.get("inbound_rules", []) if group in groups else []:
-            if wanted(rule["source"]) and (version is None or (":" in rule["source"]) == (version == 6)):
-                rules.append(rule)
-    return rules
+def _version(rule: dict) -> int:
+    return 6 if ":" in rule["source"] else 4
+
+
+def _wide_rules(asset: Asset, groups: dict[str, Asset], *versions: int) -> list[dict]:
+    """Rules of an asset's security groups that let in a very wide range of addresses, or everyone."""
+    return [
+        rule
+        for group in asset.details.get("security_groups", [])
+        for rule in (groups[group].details.get("inbound_rules", []) if group in groups else [])
+        if policy.is_wide_cidr(rule["source"]) and _version(rule) in (versions or (4, 6))
+    ]
+
+
+def _open_rules(rules: list[dict]) -> list[dict]:
+    """The rules that let in the whole internet, alone or together with others for the same ports."""
+    return [
+        r
+        for r in rules
+        if policy.covers_internet(
+            o["source"] for o in rules if _version(o) == _version(r) and _contains(o, r)
+        )
+    ]
+
+
+def _huge(rules: list[dict]) -> list[dict]:
+    return [r for r in rules if policy.is_huge_cidr(r["source"])]
 
 
 def _unread_groups(asset: Asset, groups: dict[str, Asset]) -> bool:
     return any(g not in groups for g in asset.details.get("security_groups", []))
 
 
-def _covers(rule: dict, port: int) -> bool:
+def _covers(rule: dict, port: int, protocol: str = "tcp") -> bool:
     if rule["protocol"] == "-1":
         return True
-    return rule["protocol"] in ("tcp", "udp") and (rule["from"] or 0) <= port <= (
+    return rule["protocol"] == protocol and (rule["from"] or 0) <= port <= (
         65535 if rule["to"] is None else rule["to"]
     )
 
@@ -266,29 +303,32 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
         if addressed and (_unread_groups(a, groups) or (balancer and not elsewhere and no_groups)):
             for asset in (a, target):
                 asset.public = asset.public or None
-        rules = _open_rules(a, groups, 4) if a.details.get("public_ips") else []
-        addresses = set(a.details.get("public_ips", [])) if rules else set()
-        if a.details.get("ipv6") and (rules6 := _open_rules(a, groups, 6)):
-            rules = rules + rules6
-            addresses |= set(a.details["ipv6"])
-        if addressed and not elsewhere:
-            partly = _open_rules(a, groups, 4, policy.is_wide_cidr) if a.details.get("public_ips") else []
-            partly += _open_rules(a, groups, 6, policy.is_wide_cidr) if a.details.get("ipv6") else []
-            if partly:
-                _, known_partly, known_open = wide.setdefault(target.key, (target, [], []))
-                known_partly += partly
-                known_open += rules
-        if not rules:
-            continue
-        a.public = True
+        rules, addresses, partly = [], set(), []
+        for version, field in ((4, "public_ips"), (6, "ipv6")):
+            if a.details.get(field):
+                found = _wide_rules(a, groups, version)
+                partly += found
+                if everyone := _open_rules(found):
+                    rules += everyone
+                    addresses |= set(a.details[field])
+        reachable = bool(rules or _huge(partly))
+        if reachable:
+            a.public = True
         if elsewhere:
+            continue
+        if reachable:
+            target.public = True
+        if partly:
+            _, known_partly, known_open = wide.setdefault(target.key, (target, [], []))
+            known_partly += partly
+            known_open += rules
+        if not rules:
             continue
         _, known_rules, known_addresses = exposed.setdefault(target.key, (target, [], set()))
         known_rules += rules
         known_addresses |= addresses
 
     for target, rules, addresses in exposed.values():
-        target.public = True
         severity, ports = describe_rules(rules)
         target.details["reachable_ports"] = ports
         _add(
@@ -299,26 +339,28 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
             f"{', '.join(sorted(addresses))} accepts connections from anywhere on {ports}.",
             "Limit the security group to known addresses, or put the service behind a load balancer or VPN.",
         )
-        if target.type == "instance" and not target.details.get("metadata_v2_required"):
+
+    for a in instances.values():
+        if a.public and not a.details.get("metadata_v2_required"):
             _add(
                 scan,
-                target,
+                a,
                 "medium",
                 "Internet-facing instance allows old metadata requests",
                 "A web flaw on this host could be used to steal its role credentials (IMDSv1).",
                 "Require IMDSv2 on the instance.",
             )
-
-    for a in instances.values():
         if a.state != "terminated" and not a.public and not was_read(a, "used_vpcs"):
             a.public = None  # its network interfaces, which hold its addresses, could not be read
 
     for a in assets:
         if a.type in ("database", "data warehouse") and a.details.get("publicly_accessible"):
             ports = a.details.get("ports", [])
-            rules = [r for r in _open_rules(a, groups) if any(_covers(r, p) for p in ports)]
-            a.public = bool(rules) or (None if _unread_groups(a, groups) else False)
-            _wide(scan, wide, a, groups, ports)
+            # Database connections use TCP, so a rule for UDP on the same port does not open it.
+            partly = [r for r in _wide_rules(a, groups) if any(_covers(r, p) for p in ports)]
+            rules = _open_rules(partly)
+            a.public = bool(rules or _huge(partly)) or (None if _unread_groups(a, groups) else False)
+            wide[a.key] = (a, partly, rules)
             what = a.type.capitalize()
             if rules:
                 _add(
@@ -343,16 +385,22 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
         elif a.type == "load balancer" and a.details.get("scheme") == "internet-facing":
             own_groups = a.details.get("security_groups", [])
             ports_read = a.details.get("ports") != "unknown"
-            ports = a.details.get("ports", []) if ports_read else []
-            rules = _open_rules(a, groups)
+            listeners = [(t.lower(), int(p)) for t, p in map(str.split, a.details.get("listeners", []))]
+            listeners.sort(key=lambda listener: listener[1])
+            partly = [r for r in _wide_rules(a, groups) if any(_covers(r, p, t) for t, p in listeners)]
+            rules = _open_rules(partly)
             # A network load balancer without security groups accepts everything on its listener ports.
-            reachable = [p for p in ports if not own_groups or any(_covers(r, p) for r in rules)]
-            unread = not ports_read or (ports and _unread_groups(a, groups))
-            a.public = bool(reachable) or (None if unread else False)
-            _wide(scan, wide, a, groups, ports)
+            reachable = [
+                (t, p) for t, p in listeners if not own_groups or any(_covers(r, p, t) for r in rules)
+            ]
+            unread = not ports_read or (listeners and _unread_groups(a, groups))
+            a.public = bool(reachable or _huge(partly)) or (None if unread else False)
+            wide[a.key] = (a, partly, rules)
             if reachable:
-                a.details["reachable_ports"] = ", ".join(map(str, reachable))
-                only_web = set(reachable) <= WEB_PORTS
+                a.details["reachable_ports"] = ", ".join(
+                    str(p) if t == "tcp" else f"{t.upper()} {p}" for t, p in reachable
+                )
+                only_web = {p for _, p in reachable} <= WEB_PORTS
                 _add(
                     scan,
                     a,
@@ -367,17 +415,22 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
         if not rules:
             continue  # the same ports are already reported as open to everyone
         severity, ports = describe_rules(rules)
+        severity = "medium" if severity in ("critical", "high") else "low"
+        if huge := _huge(rules):  # a large part of the internet is as bad as all of it
+            severity = min(severity, describe_rules(huge)[0], key=SEVERITIES.index)
         _add(
             scan,
             target,
-            "medium" if severity in ("critical", "high") else "low",
+            severity,
             f"{target.type.capitalize()} is open to a very wide range of addresses",
             f"Not the whole internet, but {', '.join(sorted({r['source'] for r in rules}))} can reach it on {ports}.",
             "Limit the security group to the addresses that need access.",
         )
 
     for g in groups.values():
-        rules = [r for r in g.details.get("inbound_rules", []) if policy.is_open_cidr(r["source"])]
+        rules = _open_rules(
+            [r for r in g.details.get("inbound_rules", []) if policy.is_wide_cidr(r["source"])]
+        )
         if not rules:
             continue
         severity, ports = describe_rules(rules)
@@ -393,14 +446,6 @@ def _network_exposure(scan: Scan, assets: list[Asset], groups: dict[str, Asset])
             )
 
 
-def _wide(scan: Scan, wide: dict, asset: Asset, groups: dict[str, Asset], ports: list[int]) -> None:
-    rules = [
-        r for r in _open_rules(asset, groups, wanted=policy.is_wide_cidr) if any(_covers(r, p) for p in ports)
-    ]
-    if rules:
-        wide[asset.key] = (asset, rules, _open_rules(asset, groups))
-
-
 def _contains(outer: dict, inner: dict) -> bool:
     """True when every port that the inner rule opens is also opened by the outer one."""
     if outer["protocol"] == "-1":
@@ -408,7 +453,8 @@ def _contains(outer: dict, inner: dict) -> bool:
     if outer["protocol"] != inner["protocol"]:
         return False
     return inner["protocol"] not in ("tcp", "udp") or (
-        _covers(outer, inner["from"] or 0) and _covers(outer, 65535 if inner["to"] is None else inner["to"])
+        _covers(outer, inner["from"] or 0, inner["protocol"])
+        and _covers(outer, 65535 if inner["to"] is None else inner["to"], inner["protocol"])
     )
 
 

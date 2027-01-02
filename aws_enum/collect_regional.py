@@ -262,6 +262,10 @@ def images(ctx: Context):
             )
 
 
+# What listeners that are not plain TCP use. HTTP, HTTPS and TLS all run over TCP.
+_TRANSPORTS = {"UDP": ("UDP",), "QUIC": ("UDP",), "TCP_UDP": ("TCP", "UDP"), "TCP_QUIC": ("TCP", "UDP")}
+
+
 @collector("elbv2", "Load balancers")
 def load_balancers(ctx: Context):
     client = ctx.client("elbv2")
@@ -286,6 +290,14 @@ def load_balancers(ctx: Context):
                 "vpc": lb.get("VpcId"),
                 "security_groups": lb.get("SecurityGroups"),
                 "ports": sorted({li["Port"] for li in found if li.get("Port")}) if ok else "unknown",
+                "listeners": sorted(
+                    {
+                        f"{transport} {li['Port']}"
+                        for li in found or []
+                        if li.get("Port")
+                        for transport in _TRANSPORTS.get(li.get("Protocol"), ("TCP",))
+                    }
+                ),
             },
         )
     ctx.fact("load_balancers_read", True)
@@ -308,6 +320,9 @@ def classic_load_balancers(ctx: Context):
                 "vpc": lb.get("VPCId"),
                 "security_groups": lb.get("SecurityGroups"),
                 "ports": sorted({li["Listener"]["LoadBalancerPort"] for li in lb["ListenerDescriptions"]}),
+                "listeners": sorted(
+                    {f"TCP {li['Listener']['LoadBalancerPort']}" for li in lb["ListenerDescriptions"]}
+                ),
                 "instances": [i["InstanceId"] for i in lb.get("Instances", [])],
             },
         )
@@ -589,7 +604,9 @@ def eks(ctx: Context):
         cidrs = network.get("publicAccessCidrs") or []
         logging = (c.get("logging") or {}).get("clusterLogging") or []
         log_types = sorted({t for entry in logging if entry.get("enabled") for t in entry.get("types", [])})
-        open_api = bool(network.get("endpointPublicAccess")) and any(policy.is_open_cidr(c) for c in cidrs)
+        reachable = bool(network.get("endpointPublicAccess"))
+        open_api = reachable and policy.covers_internet(cidrs)
+        huge = sorted(filter(policy.is_huge_cidr, cidrs)) if reachable and not open_api else []
         asset = ctx.asset(
             "eks",
             "kubernetes cluster",
@@ -598,7 +615,7 @@ def eks(ctx: Context):
             tags=c.get("tags"),
             state=c.get("status"),
             created=c.get("createdAt"),
-            public=open_api,
+            public=open_api or bool(huge),
             details={
                 "version": c.get("version"),
                 "endpoint": c.get("endpoint"),
@@ -619,6 +636,15 @@ def eks(ctx: Context):
                 "exposure",
                 "Kubernetes API is reachable from the internet",
                 "The cluster endpoint accepts connections from any address. Sign-in is still required.",
+                "Limit the public endpoint to known addresses or make it private.",
+                asset,
+            )
+        if huge:
+            ctx.finding(
+                "medium",
+                "exposure",
+                "Kubernetes API is open to a very wide range of addresses",
+                f"Not the whole internet, but {', '.join(huge)} can reach it. Sign-in is still required.",
                 "Limit the public endpoint to known addresses or make it private.",
                 asset,
             )
@@ -915,8 +941,8 @@ def cloudtrail(ctx: Context):
         if coverage == "all":
             best, note = "on", where
             break
-        if coverage == "unknown":
-            best, note = "on", f"{where}. Its event types could not be read."
+        if coverage == "unknown" and better("unknown"):
+            best, note = "unknown", f"{where}, but the scan could not read which events it records."
         elif coverage == "some" and better("partial"):
             best, note = "partial", f"{name} records only some management events."
     _check_delivery(ctx, "CloudTrail", best, note)

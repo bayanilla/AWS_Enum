@@ -300,6 +300,8 @@ def _collect(task: tuple[Context, str, object]) -> None:
         if ctx.scan.cancelled.is_set():
             return
         function(ctx)
+        with ctx.scan.lock:
+            ctx.scan.facts.setdefault((ctx.account, ctx.region, "answered"), set()).add(label)
     except Exception as error:  # one failing service must not stop the scan
         # No such address, for a service that AWS does not list in this region. A time-out is a gap.
         missing_here = isinstance(error, EndpointConnectionError) and ctx.call_region not in (
