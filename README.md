@@ -18,7 +18,7 @@ cd AWS_Enum
 ./start.sh --demo
 ```
 
-The first run sets everything up in a `.venv` folder, which can take a few minutes. Later runs open the tool right away. Press Ctrl+C in the terminal to stop it.
+The first run sets everything up in a `.venv` folder, which can take a few minutes. Later runs open the tool right away. Press Ctrl+C in the terminal to stop it. If port 8750 is taken, the tool uses the next free port and says so in the terminal.
 
 The demo scans a simulated organization with three accounts. Nothing is sent to AWS.
 
