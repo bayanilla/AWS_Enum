@@ -65,6 +65,42 @@ def category(service: str, type_: str) -> str:
     return "Everything else" if found == "Databases" and type_ in _DATABASE_SETTINGS else found
 
 
+# Types whose reach from the internet the scan works out: from addresses, security groups, ACLs and routes, or from a
+# resource policy, sharing setting or public endpoint. For any other type, False only means that nothing was checked.
+REACH_CHECKED = frozenset(
+    {
+        "instance",
+        "network interface",
+        "load balancer",
+        "database",
+        "data warehouse",
+        "database snapshot",
+        "snapshot",
+        "image",
+        "bucket",
+        "distribution",
+        "search domain",
+        "function",
+        "kubernetes cluster",
+        "container repository",
+        "api",
+        "queue",
+        "topic",
+        "secret",
+        "key",
+    }
+)
+
+
+def reach(type_: str, public: bool | None) -> str:
+    """Whether an asset can be reached from the internet: "yes", "no", "unknown", or "not checked"."""
+    if public:
+        return "yes"
+    if public is None:
+        return "unknown"
+    return "no" if type_ in REACH_CHECKED else "not checked"
+
+
 @dataclass
 class Asset:
     account: str

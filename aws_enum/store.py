@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
 
-from .model import SEVERITIES, UNREAD, Account, Asset, Gap, Scan, category, integrity
+from .model import SEVERITIES, UNREAD, Account, Asset, Gap, Scan, category, integrity, reach
 
 try:
     import fcntl
@@ -776,6 +776,7 @@ class Store:
     def _listed(row: sqlite3.Row) -> dict:
         found = dict(row)
         found["public"] = None if found["public"] is None else bool(found["public"])
+        found["reach"] = reach(found["type"], found["public"])
         return found
 
     def asset(self, scan_id: str, key: str) -> dict | None:
@@ -786,6 +787,7 @@ class Store:
         if not rows:
             return None
         asset = self._row("assets", rows[0])
+        asset["reach"] = reach(asset["type"], asset["public"])
         findings = self._all(
             f"SELECT {_COLUMNS['findings']} FROM findings WHERE scan_id = ? AND asset = ? ORDER BY {_ORDER['findings']}",
             (scan_id, key),
@@ -845,6 +847,7 @@ class Store:
         where, params = self._filter("findings", scan_id, wanted)
         rows = self._all(
             "SELECT severity, title, MIN(category) AS category, COUNT(*) AS count, MIN(detail) AS detail, "
+            "MIN(NULLIF(asset_name, '')) AS asset_name, COUNT(DISTINCT NULLIF(asset, '')) AS assets, "
             "MIN(detail) = MAX(detail) AS same_detail, MIN(next_step) AS next_step, "
             f"SUM(category = 'identity') AS identity FROM findings WHERE {where} "
             "GROUP BY rank, title ORDER BY rank, MIN(position), title",

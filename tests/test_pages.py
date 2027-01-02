@@ -119,7 +119,7 @@ def test_asset_rows_carry_only_their_addresses(client, result):
 def test_one_asset_comes_with_its_findings_and_security_groups(client, result):
     bastion = next(a for a in result["assets"] if a["name"] == "bastion-01")
     found = get(client, result, "asset", key=bastion["key"])
-    assert found["asset"] == bastion
+    assert {k: v for k, v in found["asset"].items() if k != "reach"} == bastion
     assert {f["title"] for f in found["findings"]} == {
         f["title"] for f in result["findings"] if f["asset"] == bastion["key"]
     }
@@ -143,6 +143,11 @@ def test_finding_groups_and_their_rows(client, result):
         client, result, "findings", areas="exposure,identity", title="S3 bucket is public", severity="high"
     )
     assert {f["asset_name"] for f in rows["rows"]} == {"example-prod-website", "example-prod-invoices"}
+    # Each line names one of its assets and counts the rest, so the analyst need not open it to see what it is about.
+    buckets = next(g for g in found["groups"] if g["title"] == "S3 bucket is public")
+    assert buckets["assets"] == 2 and buckets["asset_name"] == "example-prod-invoices"
+    whole = [g for g in found["groups"] if not any(f["asset"] for f in wanted if f["title"] == g["title"])]
+    assert all(g["assets"] == 0 and g["asset_name"] is None for g in whole)
     urgent = get(client, result, "finding-groups", severity="urgent", areas="exposure,identity,visibility")
     assert {g["severity"] for g in urgent["groups"]} == {"critical", "high"}
 
@@ -278,3 +283,16 @@ def test_asset_rows_carry_their_worst_finding(client, result):
     assert bastion["flags"]["worst"] == own[0]["severity"]  # findings come worst first
     quiet = get(client, result, "assets", text="billing-worker")["rows"]
     assert all("flags" not in r for r in quiet if r["name"] == "billing-worker")
+
+
+def test_internet_facing_tells_no_from_not_checked(client, result):
+    rows = {r["name"]: r for r in get(client, result, "assets", limit=500)["rows"]}
+    assert rows["example-prod-website"]["reach"] == "yes"
+    assert {r["reach"] for r in rows.values() if r["public"] is None} <= {"unknown"}
+    checked = [r for r in rows.values() if r["public"] is False and r["type"] == "instance"]
+    assert checked and {r["reach"] for r in checked} == {"no"}
+    # A security group or an IAM user is never worked out, so it must not read as "No".
+    unchecked = [r for r in rows.values() if r["type"] in ("security group", "user")]
+    assert unchecked and {r["reach"] for r in unchecked} == {"not checked"}
+    one = get(client, result, "asset", key=checked[0]["key"])["asset"]
+    assert one["reach"] == "no"
