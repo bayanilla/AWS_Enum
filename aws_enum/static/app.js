@@ -22,7 +22,8 @@ const ADMIN_LIMIT = "“Administrator” means that a policy grants full access.
 const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
 let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
-let filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: "" };
+const TAB_FILTERS = { text: "", region: "", type: "", category: "", severity: "", area: "", public: "" }; // cleared on a change of tab
+let filters = { ...TAB_FILTERS, account: "" };
 
 async function api(path, body) {
   const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -100,7 +101,7 @@ async function open(id) {
   if (scan.status === "failed") banner(`This scan failed. ${scan.message}`);
   else if (scan.status === "cancelled") banner("This scan was stopped early, so the results are incomplete.");
   else if (!setup.demo) banner("");
-  filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: "" };
+  filters = { ...TAB_FILTERS, account: "" };
   $("results").hidden = false;
   show(tab);
 }
@@ -144,7 +145,13 @@ const assets = () => scan.assets.filter((a) => matches(a) && (!filters.type || a
 // Reachable from the internet, or open to everyone. The scan saves null when it could not tell.
 const exposed = (a) => (a.public === null ? "unknown" : a.public ? "yes" : "no");
 const FACING = { yes: "Internet-facing", unknown: "Could not tell" };
-const findings = (...categories) => scan.findings.filter((f) => categories.includes(f.category) && matches(f) && (!filters.severity || f.severity === filters.severity));
+const URGENT = ["critical", "high"];
+const SEVERITY_CHOICES = { urgent: "Critical and high", ...Object.fromEntries(SEVERITIES.map((level) => [level, title(level)])) };
+const severityMatches = (f) => !filters.severity || (filters.severity === "urgent" ? URGENT.includes(f.severity) : f.severity === filters.severity);
+const findings = (...categories) => scan.findings.filter((f) => categories.includes(f.category) && matches(f) && severityMatches(f));
+// The Exposure tab leaves out visibility findings, which have their own tab, unless they are asked for.
+const AREA_CHOICES = { all: "All areas", ...AREAS };
+const areasShown = () => (filters.area === "all" ? Object.keys(AREAS) : filters.area ? [filters.area] : ["exposure", "identity"]);
 
 function picker(key, label, values, text = (v) => v) {
   return h("select", { "aria-label": label, onchange: (e) => { filters[key] = e.target.value; render(); } },
@@ -169,7 +176,10 @@ function drawFilters() {
     parts.push(picker("region", "All regions", unique(scan.assets, "region")), picker("category", "All categories", CATEGORIES), picker("type", "All types", unique(scan.assets, "type"), title));
     parts.push(picker("public", "Internet-facing or not", Object.keys(FACING), (v) => FACING[v]));
   }
-  if (tab === "Exposure") parts.push(picker("severity", "All severities", SEVERITIES, title));
+  if (tab === "Exposure") {
+    parts.push(picker("severity", "All severities", Object.keys(SEVERITY_CHOICES), (v) => SEVERITY_CHOICES[v]));
+    parts.push(picker("area", "Exposure and identity", Object.keys(AREA_CHOICES), (v) => AREA_CHOICES[v]));
+  }
   const file = { Assets: "assets", Exposure: "findings", Visibility: "checks", Gaps: "gaps" }[tab];
   if (file) parts.push(h("a", { href: `/api/scans/${scan.id}/${file}.csv`, download: "" }, `Export all ${file === "checks" ? "log sources" : file} (CSV)`));
   $("filters").replaceChildren(...parts);
@@ -178,7 +188,7 @@ function drawFilters() {
 // --- Views ---------------------------------------------------------------------------------------
 
 function show(name, changes = {}) {
-  if (name !== tab) filters = { ...filters, text: "", region: "", type: "", category: "", severity: "", public: "" };
+  if (name !== tab) filters = { ...filters, ...TAB_FILTERS };
   tab = name;
   Object.assign(filters, changes);
   document.querySelector(".tabs").replaceChildren(...TABS.map((t) =>
@@ -242,7 +252,7 @@ function findingList(list) {
 }
 
 function exposure() {
-  const list = findings("exposure", "identity");
+  const list = findings(...areasShown());
   const unsure = scan.assets.filter((a) => matches(a, "") && exposed(a) === "unknown").length;
   return [unsure > 0 && h("p", { class: "advice" }, `The scan could not tell whether ${count(unsure, "asset")} can be reached from outside, because something was not readable. `,
       h("button", { class: "link", onclick: () => show("Assets", { public: "unknown" }) }, "Show them")),
@@ -273,6 +283,14 @@ function visibility() {
     table(["Account", "Region", ...SOURCES], rows), reason, ...findingList(findings("visibility"))];
 }
 
+// Why the list of gaps is empty. Only a finished scan with no gaps means that every check ran.
+function noGaps(accounts) {
+  const hidden = scan.gaps.filter((row) => matches(row, "")).length;
+  if (hidden) return `Nothing matches. Clear the search to see ${count(hidden, "gap")}.`;
+  if (scan.status !== "done" || accounts.some((a) => a.status !== "done")) return "No gaps were recorded, but not everything was scanned, so there can be others.";
+  return filters.account ? "Every check ran in this account." : "Every check ran.";
+}
+
 function gaps() {
   const accounts = scan.accounts.filter((a) => !filters.account || a.id === filters.account);
   const list = scan.gaps.filter((row) => matches(row));
@@ -286,7 +304,7 @@ function gaps() {
     h("h2", {}, "What the scan could not see"),
     list.length ? table(["What", "Account", "Region", "Why", "Times", "AWS said"], list.map((g) => h("tr", {},
       h("td", {}, g.what), h("td", {}, names[g.account] || g.account), h("td", { class: "fixed" }, g.region), h("td", { class: "fixed" }, reasons[g.reason]), h("td", {}, g.count), h("td", { class: "muted" }, g.message))))
-      : h("p", { class: "muted" }, "Every check ran."),
+      : h("p", { class: "muted" }, noGaps(accounts)),
     h("p", { class: "hint" }, "In services this tool does not list one by one, it finds resources that are tagged, and untagged ones where AWS Resource Explorer is set up."),
   ];
 }
