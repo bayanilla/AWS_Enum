@@ -131,6 +131,91 @@ def test_very_wide_sources_are_reported(permissions, reported):
     assert (WIDE in titles(ctx)) is reported
 
 
+EVERYONE = {"IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+
+
+def udp(port, **sources):
+    return {**tcp(port, **sources), "IpProtocol": "udp"}
+
+
+def host(ctx, *permissions):
+    ctx.fact("used_vpcs", set())
+    group(ctx, *permissions)
+    found = ctx.asset("ec2", "instance", "i-1", state="running", details={"metadata_v2_required": True})
+    interface(ctx, attached_to="i-1")
+    analyze(ctx.scan, US)
+    return found
+
+
+def test_a_large_part_of_the_internet_is_not_called_anywhere():
+    ctx = context()
+    assert host(ctx, tcp(22, IpRanges=[{"CidrIp": "8.0.0.0/7"}])).public is True
+    assert set(titles(ctx)) == {"Instance is open to a very wide range of addresses"}
+    finding = titles(ctx)["Instance is open to a very wide range of addresses"]
+    assert finding.severity == "high" and "8.0.0.0/7" in finding.detail
+
+
+def test_two_halves_of_the_internet_are_anywhere():
+    ctx = context()
+    halves = tcp(22, IpRanges=[{"CidrIp": "0.0.0.0/1"}]), tcp(22, IpRanges=[{"CidrIp": "128.0.0.0/1"}])
+    assert host(ctx, *halves).public is True
+    assert set(titles(ctx)) == {"Instance is open to the internet"}
+
+
+def test_halves_on_different_ports_are_not_added_up():
+    ctx = context()
+    host(ctx, tcp(22, IpRanges=[{"CidrIp": "0.0.0.0/1"}]), tcp(80, IpRanges=[{"CidrIp": "128.0.0.0/1"}]))
+    assert set(titles(ctx)) == {"Instance is open to a very wide range of addresses"}
+
+
+@pytest.mark.parametrize(
+    ("rule", "public"),
+    [
+        (udp(5432, **EVERYONE), False),
+        (tcp(5432, **EVERYONE), True),
+        ({"IpProtocol": "-1", **EVERYONE}, True),
+    ],
+)
+def test_a_database_is_opened_by_tcp_only(rule, public):
+    ctx = context()
+    group(ctx, rule)
+    details = {"ports": [5432], "publicly_accessible": True, "security_groups": ["sg-1"]}
+    database = ctx.asset("rds", "database", "db", details=details)
+    analyze(ctx.scan, US)
+    assert database.public is public
+    assert ("Database is open to the internet" in titles(ctx)) is public
+
+
+@pytest.mark.parametrize(
+    ("protocol", "rule", "reachable"),
+    [
+        ("UDP", udp, "UDP 53"),
+        ("UDP", tcp, None),
+        ("TCP", tcp, "53"),
+        ("TLS", udp, None),
+        ("TCP_UDP", udp, "UDP 53"),
+        ("TCP_UDP", tcp, "53"),
+    ],
+)
+def test_a_listener_is_opened_by_its_own_protocol(protocol, rule, reachable):
+    balancer = {
+        "LoadBalancerArn": "arn:lb",
+        "LoadBalancerName": "lb",
+        "Scheme": "internet-facing",
+        "SecurityGroups": ["sg-1"],
+    }
+    ctx = context(
+        describe_load_balancers={"LoadBalancers": [balancer]},
+        describe_listeners={"Listeners": [{"Port": 53, "Protocol": protocol}]},
+    )
+    regional.load_balancers(ctx)
+    group(ctx, rule(53, **EVERYONE))
+    analyze(ctx.scan, US)
+    found = ctx.scan.assets["arn:lb"]
+    assert found.public is bool(reachable)
+    assert found.details.get("reachable_ports") == reachable
+
+
 # 2. Logs that do not arrive
 
 
@@ -149,6 +234,13 @@ def trail(ctx_answers=None, **status):
 
 def test_healthy_trail_is_on():
     assert check(trail(), "CloudTrail").status == "on"
+
+
+def test_trail_whose_events_cannot_be_read_is_unknown():
+    ctx = trail(refused)
+    found = check(ctx, "CloudTrail")
+    assert found.status == "unknown" and "could not read which events" in found.note
+    assert not [t for t in titles(ctx) if "CloudTrail" in t]
 
 
 @pytest.mark.parametrize("field", ["LatestDeliveryError", "LatestCloudWatchLogsDeliveryError"])
@@ -432,3 +524,43 @@ def test_certificates_of_every_kind_are_asked_for():
     assert {"RSA_2048", "RSA_4096", "EC_prime256v1"} <= set(asked[0]["Includes"]["keyTypes"])
     assert "ACME" in asked[0]["CertificateKeyPairOrigins"]
     assert asked[1]["RootHierarchyTypes"]
+
+
+# 9. Deleted instances
+
+
+@pytest.mark.parametrize(
+    ("ec2_read", "answer", "state", "said"),
+    [
+        (True, {"Reservations": []}, "deleted", "Deleted."),
+        (
+            True,
+            {"Reservations": [{"Instances": [{"InstanceId": "i-9", "State": {"Name": "terminated"}}]}]},
+            "terminated",
+            "Deleted.",
+        ),
+        (
+            True,
+            {"Reservations": [{"Instances": [{"InstanceId": "i-9", "State": {"Name": "running"}}]}]},
+            "running",
+            "Started while the scan was running",
+        ),
+        (True, refused, "", "may have been deleted"),
+        (False, {"Reservations": []}, "", "may have been deleted"),
+    ],
+)
+def test_an_instance_that_only_has_tags(ec2_read, answer, state, said):
+    arn = f"arn:aws:ec2:{REGION}:{US}:instance/i-9"
+    tags = [{"Key": "Name", "Value": "old"}]
+    ctx = context(
+        get_resources={"ResourceTagMappingList": [{"ResourceARN": arn, "Tags": tags}]},
+        describe_instances=answer,
+    )
+    if ec2_read:
+        ctx.fact("instances_read", True)
+    regional.tagged_resources(ctx)
+    found = ctx.scan.assets[arn]
+    assert (found.state, found.name) == (state, "old") and said in found.details["source"]
+    gone = state in ("deleted", "terminated")
+    assert ctx.scan.progress()["counts"]["assets"] == (0 if gone else 1)
+    assert len(ctx.scan.to_dict()["assets"]) == 1  # it can still be looked up
