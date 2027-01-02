@@ -250,7 +250,7 @@ function evidence(source, place, by, checks) {
 // Flow logs and host access name what they miss. The other sources watch a whole region, so all of it is affected.
 function affected(source, account, checks) {
   const places = new Map(checks.map((c) => [c.region, c]));
-  const here = scan.assets.filter((a) => a.account === account && places.has(a.region));
+  const here = scan.assets.filter((a) => a.account === account && places.has(a.region) && !gone(a)); // as the Assets tab counts them
   const named = source === "VPC flow logs" ? here.filter((a) => ["vpc", "subnet", "network interface"].includes(a.type) && places.get(a.region).note.includes(a.id))
     : source === "Host access" ? here.filter((a) => a.type === "instance" && a.details.systems_manager_online === false) : null;
   if (named?.length) {
