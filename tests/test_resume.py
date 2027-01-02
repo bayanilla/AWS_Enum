@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import botocore.client
 import pytest
+from botocore.credentials import RefreshableCredentials
 from botocore.exceptions import ClientError
 
 from aws_enum import demo, scanner, server
@@ -250,6 +251,42 @@ def test_a_sign_in_that_runs_out_pauses_the_scan_and_signing_in_again_finishes_i
     assert not [g for g in paused["gaps"] if "Expired" in g["message"]]  # and it is not reported as a gap
     assert [a["status"] for a in paused["accounts"]] == ["done", "pending", "pending"]
     assert scanner.resumable(store.describe(scan.id))
+
+    monkeypatch.undo()
+    scanner.resume(store.open_scan(scan.id), scanner.resume_options(store.describe(scan.id)), store=store)
+    assert same_results(store.load(scan.id), result)
+
+
+def test_a_sign_in_that_runs_out_before_the_next_role_can_be_used_pauses_the_scan(
+    result, accounts, tmp_path, monkeypatch
+):
+    """As when a single sign-on session ends: AWS refuses the sign-in itself, so no other role can be used."""
+    store = Store(tmp_path)
+    real_call, real_save = botocore.client.BaseClient._make_api_call, store.save_account
+    signed_in = {"now": True}
+
+    def call(self, operation, arguments):
+        if not signed_in["now"] and not isinstance(self._request_signer._credentials, RefreshableCredentials):
+            raise expired_token()
+        return real_call(self, operation, arguments)
+
+    def save(scan, account, part):
+        real_save(scan, account, part)
+        signed_in["now"] = False  # once the first account, the management account, is saved
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", call)
+    monkeypatch.setattr(store, "save_account", save)
+    scan = scanner.run(scanner.new_scan(options()), options(), store=store)
+    assert scan.status == "paused" and "1 of 3" in scan.message
+    paused = store.load(scan.id)
+    assert [(a["status"], a["result"]) for a in paused["accounts"]] == [
+        ("done", "complete"),
+        ("pending", ""),
+        ("pending", ""),
+    ]
+    assert not [
+        g for g in paused["gaps"] if g["what"] == "Whole account"
+    ]  # no account is reported as refused
 
     monkeypatch.undo()
     scanner.resume(store.open_scan(scan.id), scanner.resume_options(store.describe(scan.id)), store=store)

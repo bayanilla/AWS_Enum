@@ -2,11 +2,13 @@
 
     python benchmarks/acceptance.py scale --accounts 100
     python benchmarks/acceptance.py recovery --accounts 25
+    python benchmarks/acceptance.py expiry --accounts 25
     python benchmarks/acceptance.py same --accounts 25
 
 `scale` scans the organization and reports time, memory, and whether every account got the right findings.
 `recovery` interrupts one scan three times, each in a new process: killed, stopped, and killed again. It checks
 what is saved after each, carries on, and compares the end result with a scan that was never interrupted.
+`expiry` lets the sign-in run out twice during one scan, signs in again each time, and compares the same way.
 `same` compares one account at a time with several at once.
 
 The AWS side is moto, in memory. Times show the tool's own work, not AWS response times or throttling.
@@ -259,6 +261,104 @@ def recovery(args) -> int:
     )
 
 
+def expiry(args) -> int:
+    """Let the sign-in run out twice during one scan, sign in again each time, and carry on.
+
+    The first time AWS refuses every call, as when pasted keys run out. The second time it refuses only the
+    calls made with the sign-in itself, as when a single sign-on session ends while the role sessions of the
+    accounts under way still work. Both times the scan must pause, keep every finished account and nothing of
+    the accounts that were under way, and end the same as a scan that never lost its sign-in.
+    """
+    share = args.die_after or max(1, args.accounts // 4)
+    # Accounts must be left to start when the sign-in runs out the second time, or nothing is refused.
+    if 2 * (share + args.at_once) > args.accounts:
+        sys.exit(f"expiry needs more accounts than {2 * (share + args.at_once)}, or a smaller --die-after")
+    kinds = build(args.accounts)
+    chosen = options(args.at_once)
+    straight = Store(memory=True)
+    expected = simulate.fingerprint(
+        straight.export(scanner.run(scanner.new_scan(chosen), chosen, store=straight).id)
+    )
+    time.sleep(1.1)  # scan IDs are made from the time
+    aws = simulate.expire()
+    with tempfile.TemporaryDirectory() as folder:
+        store = Store(Path(folder))
+        saved, begun, plan = [], [], {"refuse": "", "after": 0}
+        real_scan, real_save = scanner._scan_account, store.save_account
+
+        def count(part, session, account, *rest):
+            begun.append(account.id)
+            return real_scan(part, session, account, *rest)
+
+        def save(scan, account, part):
+            real_save(scan, account, part)
+            saved.append(account.id)
+            if plan["refuse"] and len(saved) >= plan["after"]:
+                aws["what"] = plan["refuse"]
+
+        scanner._scan_account, store.save_account = count, save
+        stages = []
+        scan = scanner.new_scan(chosen)
+        for refuse in ("all", "sign-in", ""):
+            plan["refuse"], plan["after"] = refuse, len(saved) + share
+            if stages:
+                aws["what"] = ""  # signed in again
+                described = store.describe(scan.id)
+                assert scanner.resumable(described), described["status"]
+                scan = store.open_scan(scan.id)
+                scanner.resume(scan, scanner.resume_options(described), store=store)
+            else:
+                scanner.run(scan, chosen, store=store)
+            if not refuse:
+                break
+            described, left = store.describe(scan.id), store.export(scan.id)
+            done = {a["id"] for a in described["accounts"] if a["status"] == "done"}
+            stages.append(
+                {
+                    "aws_refused": "every call" if refuse == "all" else "calls made with the sign-in itself",
+                    "status_found": described["status"],
+                    "accounts_finished": len(done),
+                    "accounts_set_aside": len(set(begun) - done),
+                    "rows_kept_from_accounts_set_aside": sum(
+                        row["account"] not in done for kind in ("assets", "findings") for row in left[kind]
+                    ),
+                    "rows_saved_twice": twice(left),
+                    "accounts_with_wrong_findings": len(
+                        simulate.wrong_accounts(left, {k: v for k, v in kinds.items() if k in done})
+                    ),
+                }
+            )
+        found = report(store, scan.id, kinds)
+        same = simulate.fingerprint(store.export(scan.id)) == expected
+    found |= {
+        "sign_in_ran_out": stages,
+        "accounts_saved_more_than_once": len(saved) - len(set(saved)),
+        "same_as_a_scan_that_never_lost_its_sign_in": same,
+    }
+    print(json.dumps(found, indent=2))
+    paused = all(
+        stage["status_found"] == "paused"
+        and not stage["rows_kept_from_accounts_set_aside"]
+        and not stage["rows_saved_twice"]
+        and not stage["accounts_with_wrong_findings"]
+        for stage in stages
+    )
+    grew = stages[0]["accounts_finished"] >= share and (
+        stages[1]["accounts_finished"] >= stages[0]["accounts_finished"] + share
+    )
+    ok = same and paused and grew and stages[0]["accounts_set_aside"] > 0
+    return (
+        0
+        if ok
+        and found["status"] == "done"
+        and found["accounts_fully_scanned"] == found["accounts"]
+        and not found["accounts_saved_more_than_once"]
+        and not found["rows_saved_twice"]
+        and not found["accounts_with_wrong_findings"]
+        else 1
+    )
+
+
 def same(args) -> int:
     kinds = build(args.accounts)
     store = Store(memory=True)
@@ -279,7 +379,7 @@ def same(args) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("check", choices=("scale", "recovery", "same"))
+    parser.add_argument("check", choices=("scale", "recovery", "expiry", "same"))
     parser.add_argument(
         "--accounts", type=int, default=25, help="member accounts, besides the management account"
     )
@@ -288,7 +388,8 @@ def main() -> int:
         "--die-after",
         type=int,
         default=0,
-        help="recovery: interrupt the scan each time this many more accounts are saved; default is a quarter",
+        help="recovery and expiry: interrupt the scan each time this many more accounts are saved; "
+        "default is a quarter",
     )
     parser.add_argument("--stop-after", type=int, default=0, help=argparse.SUPPRESS)
     parser.add_argument("--child", default="", help=argparse.SUPPRESS)
@@ -296,7 +397,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.child:
         return _child(args)
-    return {"scale": scale, "recovery": recovery, "same": same}[args.check](args)
+    return {"scale": scale, "recovery": recovery, "expiry": expiry, "same": same}[args.check](args)
 
 
 if __name__ == "__main__":

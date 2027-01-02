@@ -10,6 +10,7 @@ import time
 
 import boto3
 import botocore.client
+from botocore.credentials import RefreshableCredentials
 from botocore.exceptions import ClientError
 
 from aws_enum import demo
@@ -96,6 +97,27 @@ def refuse(accounts: set[str]) -> None:
         return real(self, operation, arguments)
 
     botocore.client.BaseClient._make_api_call = call
+
+
+def expire() -> dict:
+    """Let the test make AWS answer that credentials have run out. Returns the switch: set "what" to "all" for
+    every call, to "sign-in" for the calls made with the sign-in itself, or to "" for none.
+
+    With "sign-in", an account that already has a session of the role is still answered, as it is for up to an
+    hour after a single sign-on session ends.
+    """
+    real = botocore.client.BaseClient._make_api_call
+    switch = {"what": ""}
+
+    def call(self, operation, arguments):
+        of_role = isinstance(self._request_signer._credentials, RefreshableCredentials)
+        if switch["what"] == "all" or (switch["what"] == "sign-in" and not of_role):
+            message = "The security token included in the request is expired"
+            raise ClientError({"Error": {"Code": "ExpiredToken", "Message": message}}, operation)
+        return real(self, operation, arguments)
+
+    botocore.client.BaseClient._make_api_call = call
+    return switch
 
 
 def slow_down(seconds: float) -> None:
