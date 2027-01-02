@@ -10,6 +10,7 @@ import time
 
 import boto3
 import botocore.client
+from botocore.exceptions import ClientError
 
 from aws_enum import demo
 
@@ -33,8 +34,6 @@ KINDS = list(EXPECTED)
 
 def build(members: int) -> dict[str, str]:
     """Start the simulation with `members` member accounts. Returns each account ID and its kind."""
-    for service in ("elb", "elbv2"):
-        demo.get_backend(service)
     organizations = boto3.client("organizations")
     organizations.create_organization(FeatureSet="ALL")
     kinds = {boto3.client("sts").get_caller_identity()["Account"]: "management"}
@@ -84,6 +83,19 @@ def _quiet(session, account: str) -> None:
 
 
 _SEED = {"exposed": _exposed, "identity": _identity, "quiet": _quiet}
+
+
+def refuse(accounts: set[str]) -> None:
+    """Make these accounts refuse the role, as an account does where the role was never created."""
+    real = botocore.client.BaseClient._make_api_call
+
+    def call(self, operation, arguments):
+        if operation == "AssumeRole" and arguments["RoleArn"].split(":")[4] in accounts:
+            message = f"User is not authorized to perform: sts:AssumeRole on resource: {arguments['RoleArn']}"
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": message}}, operation)
+        return real(self, operation, arguments)
+
+    botocore.client.BaseClient._make_api_call = call
 
 
 def slow_down(seconds: float) -> None:
