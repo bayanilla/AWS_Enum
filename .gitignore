@@ -8,3 +8,4 @@ dist/
 # Scan results describe real accounts. Never commit them.
 scans/
 *.scan.json
+aws-enum.db*

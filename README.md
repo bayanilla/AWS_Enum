@@ -34,7 +34,7 @@ The first run sets everything up in a `.venv` folder, which can take a few minut
 
 **Incident response:** check which logs and tools are on before you need them. The readiness matrix has a row for each account, or for each region when you look at a single account. Select a cell to see the evidence and what is affected. The **Visibility** tab has every account and region.
 
-Two more things help with the results. **Gaps** lists everything the scan could not read, so you know what a clean result leaves out. Assets, findings, log sources and gaps all export to CSV.
+Two more things help with the results. **Gaps** lists everything the scan could not read, so you know what a clean result leaves out. It also says how complete the scan is: a scan that missed accounts is marked **Incomplete** on every tab, with the number of accounts fully scanned. Assets, findings, log sources and gaps all export to CSV.
 
 ## Scan a real account
 
@@ -48,7 +48,7 @@ Two more things help with the results. **Gaps** lists everything the scan could 
 
 **Help** in the gear menu has a click-by-click guide to connecting, scanning and reading the results.
 
-To scan an organization, to scan from the command line or to install by hand, see [Getting started](docs/GETTING_STARTED.md). Before you act on a finding, or take a clean result as good news, [check what the results mean](docs/READING_RESULTS.md).
+To scan an organization, to scan from the command line or to install by hand, see [Getting started](docs/GETTING_STARTED.md). For hundreds of accounts, see [Large organizations](docs/LARGE_ORGANIZATIONS.md). Before you act on a finding, or take a clean result as good news, [check what the results mean](docs/READING_RESULTS.md).
 
 > **For your computer only.** The page is served to your computer only, and needs the key in the address that `aws-enum` prints. Scans are saved in `~/.aws-enum/scans`, readable only by you. They describe your accounts in detail, so treat them as sensitive. Credentials are never saved or added to a scan.
 
@@ -88,7 +88,7 @@ An IAM user is not a good substitute. In newer AWS accounts that are organized a
 
 ## Permissions
 
-`aws-enum policy` prints an IAM policy with exactly the actions the tool uses. To scan an organization, the starting profile also needs `sts:AssumeRole` on the member role, and each member role must trust the account you start from.
+`aws-enum policy` prints an IAM policy with exactly the actions the tool uses. To scan an organization, the starting profile also needs `sts:AssumeRole` on the member role, and each member role must trust the account you start from. [`deploy/aws-enum-readonly-role.yaml`](deploy/aws-enum-readonly-role.yaml) creates that role in every account with CloudFormation StackSets.
 
 Use temporary credentials, such as single sign-on or a role. The tool works with long-lived access keys and with the root user, but it warns you about both.
 
@@ -120,6 +120,7 @@ To add your logo and a name before "AWS Enum", such as your company, open the ge
 | Connect an account, click by click | [Scan a real account](#scan-a-real-account), or **Help** in the gear menu |
 | Make sure that AWS refuses any change | [Create a read-only role](#create-a-read-only-role-recommended) |
 | Scan an organization | [Scan an organization](docs/GETTING_STARTED.md#scan-an-organization) |
+| Scan hundreds of accounts, resume a scan, or deploy the role everywhere | [Large organizations](docs/LARGE_ORGANIZATIONS.md) |
 | Scan from the command line | [Scan without the page](docs/GETTING_STARTED.md#scan-without-the-page) |
 | Decide what I can conclude from a result | [Reading results](docs/READING_RESULTS.md) |
 | Contribute or maintain the project | [Development](DEVELOPMENT.md) |
