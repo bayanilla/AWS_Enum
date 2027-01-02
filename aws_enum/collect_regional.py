@@ -42,6 +42,36 @@ def _inbound_rules(group: dict) -> list[dict]:
     return rules
 
 
+def _instance_addresses(instance: dict) -> dict:
+    """Every address of an instance, primary first, and the same per network interface.
+
+    Which public address is an Elastic IP comes from the Elastic IPs collector, not from here.
+    """
+    interfaces = []
+    for n in sorted(
+        instance.get("NetworkInterfaces", []), key=lambda n: (n.get("Attachment") or {}).get("DeviceIndex", 0)
+    ):
+        private, public = [], []
+        for a in sorted(n.get("PrivateIpAddresses", []), key=lambda a: not a.get("Primary")):
+            private.append(a["PrivateIpAddress"])
+            if (a.get("Association") or {}).get("PublicIp"):
+                public.append(a["Association"]["PublicIp"])
+        interfaces.append(
+            {
+                "id": n.get("NetworkInterfaceId"),
+                "private_ips": private,
+                "public_ips": public,
+                "ipv6": [a["Ipv6Address"] for a in n.get("Ipv6Addresses", [])],
+            }
+        )
+    return {
+        "private_ips": [ip for n in interfaces for ip in n["private_ips"]],
+        "public_ips": [ip for n in interfaces for ip in n["public_ips"]],
+        "ipv6": [ip for n in interfaces for ip in n["ipv6"]],
+        "network_interfaces": interfaces,
+    }
+
+
 @collector("ec2", "EC2 instances")
 def instances(ctx: Context):
     for reservation in ctx.pages(ctx.client("ec2"), "describe_instances", "Reservations"):
@@ -60,8 +90,7 @@ def instances(ctx: Context):
                     "image": i.get("ImageId"),
                     "vpc": i.get("VpcId"),
                     "subnet": i.get("SubnetId"),
-                    "private_ip": i.get("PrivateIpAddress"),
-                    "public_ip": i.get("PublicIpAddress"),
+                    **_instance_addresses(i),
                     "public_dns": i.get("PublicDnsName"),
                     "security_groups": [g["GroupId"] for g in i.get("SecurityGroups", [])],
                     "instance_profile": (i.get("IamInstanceProfile") or {}).get("Arn"),

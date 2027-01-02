@@ -20,7 +20,7 @@ const SEVERITIES = ["critical", "high", "medium", "low"];
 const PAGE = 200;
 const MARKS = { on: ["✓", "On"], partial: ["◐", "Partly on"], off: ["✕", "Off"], blocked: ["⊘", "Blocked"], unknown: ["?", "Unknown"], "n/a": ["–", "Not needed"] };
 
-let setup, scan, names = {}, tab = "Overview", shown = PAGE, poll;
+let setup, scan, names = {}, elastic = new Set(), tab = "Overview", shown = PAGE, poll;
 let filters = { text: "", account: "", region: "", type: "", category: "", severity: "", public: "" };
 
 async function api(path, body) {
@@ -94,6 +94,7 @@ function banner(text) {
 async function open(id) {
   scan = await api(`/api/scans/${id}`);
   names = Object.fromEntries(scan.accounts.map((a) => [a.id, a.name]));
+  elastic = new Set(scan.assets.filter((a) => a.type === "elastic ip").map((a) => a.details.public_ip));
   for (const a of scan.assets) a.haystack = [a.id, a.arn, a.name, a.type, a.service, a.account, names[a.account], JSON.stringify(a.tags), JSON.stringify(a.details)].join(" ").toLowerCase();
   for (const f of scan.findings) f.haystack = [f.title, f.detail, f.asset, f.asset_name, f.account, names[f.account]].join(" ").toLowerCase();
   if (scan.status === "failed") banner(`This scan failed. ${scan.message}`);
@@ -198,6 +199,18 @@ function table(headings, rows, more = 0) {
     h("tbody", {}, rows)), more > 0 && h("div", { class: "actions" }, h("button", { onclick: () => { shown += PAGE; render(true); } }, `Show more (${more.toLocaleString()} left)`)));
 }
 
+// Addresses of an asset, primary first. Scans before the address columns saved one of each.
+const ips = (a, kind) => a.details[`${kind}_ips`] || [a.details[`${kind}_ip`]].filter(Boolean);
+const elasticLabel = (ip) => (elastic.has(ip) ? `${ip} (Elastic IP)` : ip);
+
+const address = (ip) => [ip, elastic.has(ip) && h("span", { class: "chip", title: "Elastic IP" }, "EIP")];
+
+function addressCell(list) {
+  return h("td", { class: "fixed", ...(list.length > 1 && { title: list.map(elasticLabel).join("\n") }) },
+    list.length > 0 && address(list[0]),
+    list.length > 1 && h("span", { class: "muted" }, ` +${list.length - 1}`));
+}
+
 function assetTable() {
   const list = assets();
   const cells = (a) => h("tr", {},
@@ -206,9 +219,11 @@ function assetTable() {
     h("td", {}, names[a.account] || a.account),
     h("td", { class: "fixed" }, a.region),
     h("td", {}, a.state),
+    addressCell(ips(a, "private")),
+    addressCell(ips(a, "public")),
     h("td", { class: "fixed" }, { yes: "Yes", unknown: "Unknown", no: "" }[exposed(a)]));
   return [h("p", { class: "muted" }, count(list.length, "asset")),
-    table(["Name", "Type", "Account", "Region", "State", "Internet-facing"], list.slice(0, shown).map(cells), list.length - shown)];
+    table(["Name", "Type", "Account", "Region", "State", "Private IP", "Public IP", "Internet-facing"], list.slice(0, shown).map(cells), list.length - shown)];
 }
 
 function group(list) {
@@ -329,6 +344,18 @@ function inboundRules(asset) {
     rows.length > 0 && table(["Ports", "Source", "Description", ...(own ? [] : ["Group"])], rows)].filter(Boolean);
 }
 
+// Every address of an instance, one row per network interface.
+function addresses(asset) {
+  const list = asset.details.network_interfaces;
+  if (!list?.length) return [];
+  const find = (id) => scan.assets.find((a) => a.type === "network interface" && a.id === id);
+  const lines = (values) => values.map((v) => h("div", {}, address(v)));
+  return [h("h2", {}, "Addresses"), table(["Network interface", "Private", "Public", "IPv6"], list.map((n) => h("tr", {},
+    h("td", { class: "fixed" }, find(n.id) ? h("button", { class: "link", onclick: () => details(find(n.id)) }, n.id) : n.id),
+    h("td", { class: "fixed" }, lines(n.private_ips)), h("td", { class: "fixed" }, lines(n.public_ips)), h("td", {}, lines(n.ipv6)))))];
+}
+const ADDRESS_DETAILS = ["network_interfaces", "private_ips", "public_ips", "ipv6"]; // shown under Addresses
+
 function details(asset) {
   const value = (v) => (Array.isArray(v) ? v.map((x) => (typeof x === "object" ? JSON.stringify(x) : x)).join(", ") : v === true ? "yes" : v === false ? "no" : typeof v === "object" ? JSON.stringify(v) : String(v));
   const facts = (entries) => h("dl", { class: "facts" }, entries.filter(([, v]) => v !== "" && v !== undefined).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, value(v))]));
@@ -338,8 +365,9 @@ function details(asset) {
     h("div", { class: "drawer-head" }, h("h2", {}, asset.name), h("button", { onclick: () => $("asset-dialog").close() }, "Close")),
     facts([["Type", title(asset.type)], ["ID", asset.id], ["ARN", asset.arn], ["Account", accountName(asset.account)], ["Region", asset.region], ["State", asset.state], ["Created", asset.created], ["Internet-facing", asset.type === "security group" ? "" : exposed(asset)]]),
     ...(related.length ? [h("h2", {}, "Findings"), h("ul", { class: "list" }, related.map((f) => h("li", {}, severity(f.severity), h("span", {}, f.title, h("div", { class: "muted" }, f.detail)))))] : []),
+    ...addresses(asset),
     ...inboundRules(asset),
-    h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules").map(([k, v]) => [title(k), v])),
+    h("h2", {}, "Details"), facts(Object.entries(asset.details).filter(([k]) => k !== "inbound_rules" && !(asset.details.network_interfaces && ADDRESS_DETAILS.includes(k))).map(([k, v]) => [title(k), v])),
     h("h2", {}, "Tags"), tags.length ? facts(tags) : h("p", { class: "muted" }, "No tags."));
   if (!$("asset-dialog").open) $("asset-dialog").showModal(); // a link inside it can lead to another asset
   $("asset-dialog").scrollTop = 0;
